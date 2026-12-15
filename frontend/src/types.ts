@@ -1,0 +1,177 @@
+export type TxType = 'BUY' | 'SELL' | 'DIVIDEND' | 'DEPOSIT' | 'WITHDRAWAL'
+
+export type Timeframe = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | '5Y' | 'ALL'
+
+export interface Transaction {
+  id: number
+  date: string
+  type: TxType
+  symbol: string
+  shares: number
+  price: number
+  fee: number
+  currency: string
+  notes: string
+  created_at: string
+}
+
+export interface TransactionInput {
+  date: string
+  type: TxType
+  symbol: string
+  shares: number
+  price: number
+  fee: number
+  currency?: string
+  notes?: string
+}
+
+export interface SplitEvent {
+  date: string
+  ratio: number
+  label: string
+}
+
+export interface Position {
+  symbol: string
+  name: string
+  sector: string
+  currency: string
+  shares: number
+  avg_cost: number
+  current_price: number
+  previous_close: number
+  price_available: boolean
+  quote_source: string
+  market_state: string
+  cost_basis: number
+  market_value: number
+  unrealized_pnl: number
+  unrealized_pct: number
+  realized_pnl: number
+  dividends: number
+  day_change: number
+  day_change_pct: number
+  day_pnl: number
+  weight_pct: number
+  first_buy_date: string | null
+  splits_applied?: SplitEvent[]
+}
+
+export interface PortfolioSummary {
+  total_value: number
+  holdings_value: number
+  cash_balance: number
+  cost_basis: number
+  unrealized_pnl: number
+  unrealized_pct: number
+  realized_pnl: number
+  total_dividends: number
+  total_return: number
+  day_pnl: number
+  day_pnl_pct: number
+  total_deposited: number
+  total_withdrawn: number
+  fx_rate: number
+}
+
+export interface PortfolioResponse {
+  summary: PortfolioSummary
+  positions: Position[]
+  closed_positions: Position[]
+  display_currency: string
+  last_updated: string
+  data_sources: string[]
+  unavailable_quotes: number
+  transaction_count: number
+}
+
+export interface PerformancePoint {
+  ts: string
+  portfolio_pct: number
+  portfolio_value: number
+  invested_capital: number
+  [benchmarkSymbol: string]: number | string | null
+}
+
+export interface PerformanceResponse {
+  timeframe: string
+  series: PerformancePoint[]
+  metrics: {
+    portfolio_return_pct: number
+    benchmarks: Record<string, number>
+    alpha_vs_primary: number
+    max_drawdown_pct: number
+  }
+  display_currency: string
+  benchmarks_requested: string[]
+}
+
+export interface AssetDetailResponse {
+  symbol: string
+  benchmark: string
+  timeframe: string
+  display_currency: string
+  quote: {
+    price?: number
+    previous_close?: number
+    name?: string
+    sector?: string
+    currency?: string
+    market_state?: string
+    source?: string
+    updated_at?: string
+  }
+  series: Array<{
+    ts: string
+    price: number
+    asset_pct: number
+    benchmark_pct: number | null
+  }>
+  transactions: Transaction[]
+  splits_applied?: SplitEvent[]
+}
+
+export interface BenchmarkItem {
+  symbol: string
+  name: string
+}
+
+export interface SearchResult {
+  symbol: string
+  name: string
+  exchange: string
+  type: string
+}
+
+export interface Settings {
+  display_currency: string
+  default_benchmark: string
+  refresh_interval_sec: string
+  finnhub_api_key: string
+}
+
+export interface AuthUser {
+  id: number
+  username: string
+  display_name: string
+  is_admin: boolean
+  created_at: string
+}
+
+export interface AuthStatusResponse {
+  authenticated: boolean
+  user: AuthUser | null
+  has_users: boolean
+  legacy_tx_count: number
+  requires_invite_code: boolean
+}
+
+export interface ImportPreviewResponse {
+  rows: TransactionInput[]
+  errors: Array<{ row: number; message: string }>
+  total_rows: number
+  valid_count: number
+  error_count: number
+  detected_columns: Record<string, number>
+}

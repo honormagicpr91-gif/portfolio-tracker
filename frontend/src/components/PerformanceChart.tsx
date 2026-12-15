@@ -1,0 +1,508 @@
+import React, { useMemo, useState } from 'react'
+import {
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import { Plus } from 'lucide-react'
+import type {
+  BenchmarkItem,
+  PerformancePoint,
+  PerformanceResponse,
+  PortfolioSummary,
+  Timeframe,
+} from '../types'
+import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format'
+
+const TIMEFRAMES: Array<{ id: Timeframe; label: string; caption: string }> = [
+  { id: '1D', label: '1D', caption: 'Hoy' },
+  { id: '1W', label: '1S', caption: 'Última semana' },
+  { id: '1M', label: '1M', caption: 'Último mes' },
+  { id: '3M', label: '3M', caption: 'Últimos 3 meses' },
+  { id: '6M', label: '6M', caption: 'Últimos 6 meses' },
+  { id: 'YTD', label: 'YTD', caption: 'En el año' },
+  { id: '1Y', label: '1A', caption: 'Último año' },
+  { id: '5Y', label: '5A', caption: 'Últimos 5 años' },
+  { id: 'ALL', label: 'Todo', caption: 'Histórico' },
+]
+
+const BENCHMARK_COLORS = ['#60a5fa', '#f59e0b', '#c084fc', '#22d3ee', '#fb7185']
+
+interface Props {
+  summary: PortfolioSummary | null
+  performance: PerformanceResponse | null
+  loading: boolean
+  timeframe: Timeframe
+  onTimeframeChange: (tf: Timeframe) => void
+  selectedBenchmarks: string[]
+  onToggleBenchmark: (symbol: string) => void
+  availableBenchmarks: BenchmarkItem[]
+  onAddCustomBenchmark: (symbol: string, name: string) => Promise<void>
+  currency: string
+  accentColor: string
+}
+
+function formatScrubDate(ts: string): string {
+  if (!ts) return ''
+  const datePart = ts.slice(0, 10)
+  const timePart = ts.length > 10 ? ts.slice(11, 16) : ''
+  const parsed = new Date(`${datePart}T12:00:00`)
+  if (Number.isNaN(parsed.getTime())) return ts
+  const formatted = parsed.toLocaleDateString('es-MX', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+  return timePart ? `${formatted}, ${timePart}` : formatted
+}
+
+interface ScrubTooltipProps {
+  active?: boolean
+  payload?: Array<{ payload: PerformancePoint }>
+  chartMode: 'value' | 'pct'
+  selectedBenchmarks: string[]
+  availableBenchmarks: BenchmarkItem[]
+  accentColor: string
+}
+
+const RobinhoodScrubTooltip: React.FC<ScrubTooltipProps> = ({
+  active,
+  payload,
+  chartMode,
+  selectedBenchmarks,
+  availableBenchmarks,
+  accentColor,
+}) => {
+  if (!active || !payload || payload.length === 0) return null
+  const pt = payload[0]?.payload
+  if (!pt) return null
+
+  if (chartMode === 'value') {
+    return (
+      <div className="rounded bg-[#121417]/95 px-2.5 py-1 text-[11px] font-medium text-[#9ba3ab] shadow-lg ring-1 ring-[#26292e]">
+        {formatScrubDate(pt.ts)}
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-w-[185px] rounded-md border border-[#26292e] bg-[#121417]/95 px-3 py-2 text-xs shadow-xl">
+      <div className="mb-1.5 text-[11px] text-[#8c939a]">{formatScrubDate(pt.ts)}</div>
+      <div className="space-y-1 tabular-nums">
+        <div className="flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-1.5 text-white">
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: accentColor }} />
+            Portafolio
+          </span>
+          <span className="font-semibold text-white">{formatPct(pt.portfolio_pct)}</span>
+        </div>
+        {selectedBenchmarks.map((sym, idx) => {
+          const val = pt[sym]
+          if (typeof val !== 'number') return null
+          const bName = availableBenchmarks.find((b) => b.symbol === sym)?.name ?? sym
+          const bColor = BENCHMARK_COLORS[idx % BENCHMARK_COLORS.length]
+          return (
+            <div key={sym} className="flex items-center justify-between gap-4">
+              <span className="inline-flex items-center gap-1.5 text-[#9ba3ab]">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: bColor }} />
+                {bName}
+              </span>
+              <span className="font-medium text-[#d4d8dd]">{formatPct(val)}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+export const PerformanceChart: React.FC<Props> = ({
+  summary,
+  performance,
+  loading,
+  timeframe,
+  onTimeframeChange,
+  selectedBenchmarks,
+  onToggleBenchmark,
+  availableBenchmarks,
+  onAddCustomBenchmark,
+  currency,
+  accentColor,
+}) => {
+  const [chartMode, setChartMode] = useState<'pct' | 'value'>('pct')
+  const [hoveredPoint, setHoveredPoint] = useState<PerformancePoint | null>(null)
+  const [customTicker, setCustomTicker] = useState('')
+  const [addingBench, setAddingBench] = useState(false)
+
+  const series = performance?.series ?? []
+  const metrics = performance?.metrics
+  const primaryBench = selectedBenchmarks[0] ?? '^GSPC'
+  const primaryBenchName =
+    availableBenchmarks.find((b) => b.symbol === primaryBench)?.name ?? primaryBench
+
+  const firstPoint = series[0]
+  const lastPoint = series[series.length - 1]
+  const activeTimeframeMeta = TIMEFRAMES.find((t) => t.id === timeframe) ?? TIMEFRAMES[6]
+
+  // Compute live hero numbers (dynamically swapping when scrubbing the chart)
+  const heroDisplay = useMemo(() => {
+    if (hoveredPoint) {
+      const baseVal = firstPoint?.portfolio_value ?? hoveredPoint.portfolio_value
+      const deltaDollar = hoveredPoint.portfolio_value - baseVal
+      return {
+        value: hoveredPoint.portfolio_value,
+        deltaDollar,
+        deltaPct: hoveredPoint.portfolio_pct,
+        caption: formatScrubDate(hoveredPoint.ts),
+        isScrubbing: true,
+      }
+    }
+
+    const liveValue = summary?.total_value ?? lastPoint?.portfolio_value ?? 0
+    if (timeframe === '1D' && summary) {
+      return {
+        value: liveValue,
+        deltaDollar: summary.day_pnl,
+        deltaPct: summary.day_pnl_pct,
+        caption: 'Hoy',
+        isScrubbing: false,
+      }
+    }
+
+    const baseVal = firstPoint?.portfolio_value ?? liveValue
+    const endVal = lastPoint?.portfolio_value ?? liveValue
+    const deltaDollar = series.length >= 2 ? endVal - baseVal : summary?.unrealized_pnl ?? 0
+    const deltaPct = metrics?.portfolio_return_pct ?? summary?.unrealized_pct ?? 0
+
+    return {
+      value: liveValue,
+      deltaDollar,
+      deltaPct,
+      caption: activeTimeframeMeta.caption,
+      isScrubbing: false,
+    }
+  }, [hoveredPoint, firstPoint, lastPoint, summary, timeframe, series.length, metrics, activeTimeframeMeta.caption])
+
+  const isBullish = heroDisplay.deltaPct >= 0
+  const liveStrokeColor = hoveredPoint
+    ? isBullish
+      ? '#00C805'
+      : '#FF5000'
+    : accentColor
+
+  // Y domain padding so line breathes like Robinhood
+  const yDomain = useMemo<[number, number] | ['auto', 'auto']>(() => {
+    if (series.length === 0) return ['auto', 'auto']
+    if (chartMode === 'value') {
+      const vals = series.map((p) => p.portfolio_value)
+      const min = Math.min(...vals)
+      const max = Math.max(...vals)
+      const pad = Math.max((max - min) * 0.12, max * 0.005 || 1)
+      return [min - pad, max + pad]
+    }
+    const vals: number[] = []
+    for (const pt of series) {
+      vals.push(pt.portfolio_pct)
+      for (const b of selectedBenchmarks) {
+        const v = pt[b]
+        if (typeof v === 'number') vals.push(v)
+      }
+    }
+    const min = Math.min(0, ...vals)
+    const max = Math.max(0, ...vals)
+    const pad = Math.max((max - min) * 0.12, 1)
+    return [min - pad, max + pad]
+  }, [series, chartMode, selectedBenchmarks])
+
+  const handleAddBench = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = customTicker.trim().toUpperCase()
+    if (!clean) return
+    setAddingBench(true)
+    try {
+      await onAddCustomBenchmark(clean, clean)
+      setCustomTicker('')
+    } finally {
+      setAddingBench(false)
+    }
+  }
+
+  return (
+    <section>
+      {/* Hero Portfolio Balance Header — Pure Robinhood */}
+      <div className="select-none">
+        <div className="text-[13px] font-medium text-[#8c939a]">Inversión total</div>
+        <div className="mt-1 text-[36px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
+          {formatCurrency(heroDisplay.value, currency)}
+        </div>
+
+        {/* Primary Period Return Line */}
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] tabular-nums">
+          <span className="font-semibold" style={{ color: liveStrokeColor }}>
+            {formatSignedCurrency(heroDisplay.deltaDollar, currency)} ({formatPct(heroDisplay.deltaPct)})
+          </span>
+          <span className="text-[#8c939a]">{heroDisplay.caption}</span>
+        </div>
+
+        {/* Secondary Sub-line (Live benchmark comparison + Alpha) */}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#8c939a] tabular-nums">
+          {timeframe !== '1D' && summary && !hoveredPoint && (
+            <span>
+              <strong
+                className="font-semibold"
+                style={{ color: summary.day_pnl >= 0 ? '#00C805' : '#FF5000' }}
+              >
+                {formatSignedCurrency(summary.day_pnl, currency)} ({formatPct(summary.day_pnl_pct)})
+              </strong>{' '}
+              Hoy
+            </span>
+          )}
+          {selectedBenchmarks.map((sym, idx) => {
+            const bName = availableBenchmarks.find((b) => b.symbol === sym)?.name ?? sym
+            const bColor = BENCHMARK_COLORS[idx % BENCHMARK_COLORS.length]
+            const bVal = hoveredPoint
+              ? typeof hoveredPoint[sym] === 'number'
+                ? (hoveredPoint[sym] as number)
+                : null
+              : metrics?.benchmarks?.[sym]
+            return (
+              <span key={sym} className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: bColor }} />
+                <span>{bName}:</span>
+                <strong className="font-semibold text-white">{formatPct(bVal)}</strong>
+              </span>
+            )
+          })}
+          {metrics && !hoveredPoint && (
+            <>
+              <span>
+                Alpha vs {primaryBenchName}:{' '}
+                <strong
+                  className="font-semibold"
+                  style={{ color: metrics.alpha_vs_primary >= 0 ? '#00C805' : '#FF5000' }}
+                >
+                  {metrics.alpha_vs_primary > 0 ? '+' : ''}
+                  {metrics.alpha_vs_primary.toFixed(2)} pp
+                </strong>
+              </span>
+              <span className="hidden sm:inline">
+                Drawdown máx.:{' '}
+                <strong className="font-medium text-[#d4d8dd]">
+                  {metrics.max_drawdown_pct.toFixed(2)}%
+                </strong>
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Main Gridless Robinhood Chart */}
+      <div className="mt-5 h-[290px] w-full sm:h-[320px]">
+        {loading && series.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
+            Cargando gráfica de mercado...
+          </div>
+        ) : series.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
+            Registra al menos una compra de acciones para visualizar la gráfica histórica.
+          </div>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart
+              data={series}
+              margin={{ top: 14, right: 6, left: 6, bottom: 10 }}
+              onMouseMove={(state) => {
+                const payload = state?.activePayload?.[0]?.payload as PerformancePoint | undefined
+                if (payload) setHoveredPoint(payload)
+              }}
+              onMouseLeave={() => setHoveredPoint(null)}
+            >
+              <XAxis dataKey="ts" hide />
+              <YAxis
+                domain={yDomain}
+                orientation="right"
+                axisLine={false}
+                tickLine={false}
+                width={chartMode === 'pct' ? 46 : 0}
+                hide={chartMode === 'value'}
+                tick={{ fontSize: 11, fill: '#6c737a' }}
+                tickFormatter={(v) => `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(0)}%`}
+              />
+              <ReferenceLine
+                y={chartMode === 'value' ? firstPoint?.portfolio_value ?? 0 : 0}
+                stroke="#434950"
+                strokeDasharray="2 4"
+                strokeWidth={1}
+              />
+              <Tooltip
+                cursor={{ stroke: '#525860', strokeWidth: 1 }}
+                content={
+                  <RobinhoodScrubTooltip
+                    chartMode={chartMode}
+                    selectedBenchmarks={selectedBenchmarks}
+                    availableBenchmarks={availableBenchmarks}
+                    accentColor={liveStrokeColor}
+                  />
+                }
+              />
+
+              {chartMode === 'value' ? (
+                <Line
+                  type="monotone"
+                  dataKey="portfolio_value"
+                  stroke={liveStrokeColor}
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={{
+                    r: 5,
+                    fill: liveStrokeColor,
+                    stroke: '#000000',
+                    strokeWidth: 2,
+                  }}
+                  isAnimationActive={false}
+                />
+              ) : (
+                <>
+                  {selectedBenchmarks.map((bSym, idx) => (
+                    <Line
+                      key={bSym}
+                      type="monotone"
+                      dataKey={bSym}
+                      name={bSym}
+                      stroke={BENCHMARK_COLORS[idx % BENCHMARK_COLORS.length]}
+                      strokeWidth={1.75}
+                      strokeDasharray={idx === 0 ? undefined : '4 3'}
+                      dot={false}
+                      activeDot={{ r: 4, stroke: '#000000', strokeWidth: 1.5 }}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  ))}
+                  <Line
+                    type="monotone"
+                    dataKey="portfolio_pct"
+                    name="portfolio_pct"
+                    stroke={liveStrokeColor}
+                    strokeWidth={2.2}
+                    dot={false}
+                    activeDot={{
+                      r: 5,
+                      fill: liveStrokeColor,
+                      stroke: '#000000',
+                      strokeWidth: 2,
+                    }}
+                    isAnimationActive={false}
+                  />
+                </>
+              )}
+            </LineChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+
+      {/* Iconic Robinhood Bottom Timeframe Bar */}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-[#26292e]">
+        <div className="flex items-center gap-1 overflow-x-auto sm:gap-2">
+          {TIMEFRAMES.map((tf) => {
+            const active = timeframe === tf.id
+            return (
+              <button
+                key={tf.id}
+                type="button"
+                onClick={() => onTimeframeChange(tf.id)}
+                style={
+                  active
+                    ? { color: accentColor, borderBottomColor: accentColor }
+                    : undefined
+                }
+                className={`border-b-2 px-2 pb-2.5 pt-1 text-[13px] font-bold transition ${
+                  active
+                    ? ''
+                    : 'border-transparent text-white hover:text-[#9ba3ab]'
+                }`}
+              >
+                {tf.label}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Clean mode switch */}
+        <div className="flex items-center gap-3 pb-2 text-[12px] font-semibold">
+          <button
+            type="button"
+            onClick={() => setChartMode('pct')}
+            style={chartMode === 'pct' ? { color: accentColor } : undefined}
+            className={`transition ${
+              chartMode === 'pct' ? '' : 'text-[#8c939a] hover:text-white'
+            }`}
+          >
+            % vs Índices
+          </button>
+          <span className="text-[#26292e]">|</span>
+          <button
+            type="button"
+            onClick={() => setChartMode('value')}
+            style={chartMode === 'value' ? { color: accentColor } : undefined}
+            className={`transition ${
+              chartMode === 'value' ? '' : 'text-[#8c939a] hover:text-white'
+            }`}
+          >
+            Valor ({currency})
+          </button>
+        </div>
+      </div>
+
+      {/* Always-accessible Benchmark comparison pills */}
+      {chartMode === 'pct' && (
+        <div className="mt-3.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-[#8c939a]">Comparar con:</span>
+          {availableBenchmarks.map((b) => {
+            const activeIdx = selectedBenchmarks.indexOf(b.symbol)
+            const active = activeIdx !== -1
+            const color = active ? BENCHMARK_COLORS[activeIdx % BENCHMARK_COLORS.length] : undefined
+            return (
+              <button
+                key={b.symbol}
+                type="button"
+                onClick={() => onToggleBenchmark(b.symbol)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                  active
+                    ? 'border-[#3c4149] bg-[#1a1d21] text-white'
+                    : 'border-[#26292e] bg-black text-[#8c939a] hover:border-[#3c4149] hover:text-white'
+                }`}
+              >
+                {active && (
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+                )}
+                <span>{b.name}</span>
+              </button>
+            )
+          })}
+
+          <form onSubmit={handleAddBench} className="inline-flex items-center gap-1">
+            <input
+              type="text"
+              value={customTicker}
+              onChange={(e) => setCustomTicker(e.target.value)}
+              placeholder="+ Activo o índice (ej. KKR, QQQ)"
+              className="w-48 rounded-full border border-[#26292e] bg-black px-3 py-1 text-xs text-white placeholder-[#6c737a] focus:border-[#00C805] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={addingBench || !customTicker.trim()}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#26292e] bg-[#121417] text-[#9ba3ab] transition hover:border-[#3c4149] hover:text-white disabled:opacity-40"
+              title="Agregar índice o acción para comparar"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </div>
+      )}
+    </section>
+  )
+}

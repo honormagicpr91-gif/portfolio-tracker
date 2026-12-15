@@ -1,0 +1,553 @@
+"""Pure portfolio accounting, TWR performance, and benchmark comparison engine."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+
+@dataclass
+class PositionState:
+    symbol: str
+    shares: float = 0.0
+    cost_basis: float = 0.0
+    realized_pnl: float = 0.0
+    dividends: float = 0.0
+    total_bought_shares: float = 0.0
+    total_bought_cost: float = 0.0
+    first_buy_date: str | None = None
+
+
+def get_open_symbols(transactions: list[dict[str, Any]]) -> list[str]:
+    """Return sorted ticker symbols that currently have open share balances."""
+    balances: dict[str, float] = {}
+    for tx in sorted(transactions, key=lambda t: (t["date"], t.get("id", 0))):
+        sym = tx.get("symbol", "")
+        if not sym or sym == "CASH":
+            continue
+        sh = float(tx.get("shares", 0) or 0)
+        if tx["type"] == "BUY":
+            balances[sym] = balances.get(sym, 0.0) + sh
+        elif tx["type"] == "SELL":
+            balances[sym] = max(0.0, balances.get(sym, 0.0) - sh)
+    return sorted(sym for sym, bal in balances.items() if bal > 1e-6)
+
+
+def _lookup_history_close_near(
+    points: list[dict[str, Any]],
+    target_date: str,
+    max_days: int = 10,
+) -> float | None:
+    if not points:
+        return None
+    try:
+        target_dt = date.fromisoformat(target_date[:10])
+    except ValueError:
+        return None
+    best_close: float | None = None
+    best_diff = max_days + 1
+    for pt in points:
+        ts = str(pt.get("ts", ""))[:10]
+        close = pt.get("close")
+        if not ts or close is None:
+            continue
+        try:
+            diff = abs((date.fromisoformat(ts) - target_dt).days)
+        except ValueError:
+            continue
+        if diff < best_diff:
+            best_diff = diff
+            best_close = float(close)
+            if diff == 0:
+                break
+    return best_close
+
+
+def adjust_transactions_for_splits(
+    transactions: list[dict[str, Any]],
+    splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+    quotes: dict[str, dict[str, Any]] | None = None,
+    histories: dict[str, list[dict[str, Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """
+    Return split-adjusted copies of BUY/SELL transactions without mutating stored records.
+
+    Uses smart price verification against split-adjusted market data so transactions
+    that were already imported in post-split terms (e.g. BKNG) are never double-adjusted,
+    while pre-split transactions (e.g. HESAY 5:1) are adjusted automatically.
+    """
+    if not splits_by_symbol:
+        return transactions, {}
+
+    adjusted: list[dict[str, Any]] = []
+    applied_map: dict[str, dict[str, dict[str, Any]]] = {}
+
+    for tx in transactions:
+        tx_type = tx.get("type")
+        sym = tx.get("symbol", "")
+        if tx_type not in {"BUY", "SELL"} or not sym or sym == "CASH":
+            adjusted.append(tx)
+            continue
+
+        sym_splits = splits_by_symbol.get(sym) or []
+        tx_date = str(tx.get("date", ""))[:10]
+        applicable = [
+            s for s in sym_splits
+            if s.get("date") and s["date"] > tx_date and float(s.get("ratio", 1.0)) > 0
+        ]
+        if not applicable:
+            adjusted.append(tx)
+            continue
+
+        cum_ratio = 1.0
+        for s in applicable:
+            cum_ratio *= float(s["ratio"])
+        if abs(cum_ratio - 1.0) < 1e-6:
+            adjusted.append(tx)
+            continue
+
+        tx_price = float(tx.get("price", 0) or 0)
+        tx_shares = float(tx.get("shares", 0) or 0)
+
+        # Verify against split-adjusted historical price (or live quote fallback)
+        ref_price: float | None = None
+        if histories and sym in histories:
+            ref_price = _lookup_history_close_near(histories[sym], tx_date)
+        if (ref_price is None or ref_price <= 0) and quotes and sym in quotes:
+            q_price = quotes[sym].get("price")
+            if q_price is not None and float(q_price) > 0:
+                ref_price = float(q_price)
+
+        should_apply = True
+        if ref_price and ref_price > 0 and tx_price > 0:
+            err_unadjusted = abs(math.log(tx_price / ref_price))
+            err_adjusted = abs(math.log((tx_price / cum_ratio) / ref_price))
+            should_apply = err_adjusted < err_unadjusted
+
+        if should_apply:
+            adj_tx = {
+                **tx,
+                "shares": round(tx_shares * cum_ratio, 8),
+                "price": round(tx_price / cum_ratio, 6),
+                "split_ratio_applied": round(cum_ratio, 6),
+            }
+            adjusted.append(adj_tx)
+            sym_applied = applied_map.setdefault(sym, {})
+            for s in applicable:
+                sym_applied[s["date"]] = s
+        else:
+            adjusted.append(tx)
+
+    applied_lists = {
+        sym: sorted(ev_map.values(), key=lambda e: e["date"])
+        for sym, ev_map in applied_map.items()
+    }
+    return adjusted, applied_lists
+
+
+def compute_portfolio_state(
+    transactions: list[dict[str, Any]],
+    quotes: dict[str, dict[str, Any]],
+    fx_rate: float = 1.0,
+    splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+    histories: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Compute open positions, cash balance, realized/unrealized P&L, and summary metrics."""
+    adjusted_txs, applied_splits = adjust_transactions_for_splits(
+        transactions=transactions,
+        splits_by_symbol=splits_by_symbol,
+        quotes=quotes,
+        histories=histories,
+    )
+    ordered = sorted(adjusted_txs, key=lambda t: (t["date"], t.get("id", 0)))
+    states: dict[str, PositionState] = {}
+    cash_balance = 0.0
+    total_deposited = 0.0
+    total_withdrawn = 0.0
+    total_dividends = 0.0
+    total_realized_pnl = 0.0
+
+    for tx in ordered:
+        tx_type = tx["type"]
+        sym = tx["symbol"]
+        shares = float(tx.get("shares", 0) or 0)
+        price = float(tx.get("price", 0) or 0)
+        fee = float(tx.get("fee", 0) or 0)
+
+        if tx_type == "DEPOSIT":
+            cash_balance += price
+            total_deposited += price
+        elif tx_type == "WITHDRAWAL":
+            cash_balance = max(0.0, cash_balance - price)
+            total_withdrawn += price
+        elif tx_type == "DIVIDEND":
+            cash_balance += price
+            total_dividends += price
+            if sym and sym != "CASH":
+                st = states.setdefault(sym, PositionState(symbol=sym))
+                st.dividends += price
+        elif tx_type == "BUY":
+            st = states.setdefault(sym, PositionState(symbol=sym))
+            total_cost = shares * price + fee
+            st.shares += shares
+            st.cost_basis += total_cost
+            st.total_bought_shares += shares
+            st.total_bought_cost += total_cost
+            if st.first_buy_date is None:
+                st.first_buy_date = tx["date"]
+            # Avoid negative cash when users log buys without explicit deposits
+            cash_balance = max(0.0, cash_balance - total_cost)
+        elif tx_type == "SELL":
+            st = states.setdefault(sym, PositionState(symbol=sym))
+            sell_shares = min(shares, st.shares) if st.shares > 0 else 0.0
+            avg_cost = (st.cost_basis / st.shares) if st.shares > 0 else 0.0
+            cost_removed = sell_shares * avg_cost
+            proceeds = shares * price - fee
+            realized = proceeds - cost_removed
+            st.shares = max(0.0, st.shares - sell_shares)
+            st.cost_basis = max(0.0, st.cost_basis - cost_removed)
+            st.realized_pnl += realized
+            total_realized_pnl += realized
+            cash_balance += proceeds
+
+    positions: list[dict[str, Any]] = []
+    closed_positions: list[dict[str, Any]] = []
+    holdings_value = 0.0
+    total_cost_basis = 0.0
+    total_day_pnl = 0.0
+    prev_holdings_value = 0.0
+
+    for sym, st in sorted(states.items()):
+        quote = quotes.get(sym, {})
+        current_price = quote.get("price")
+        prev_close = quote.get("previous_close")
+        if current_price is None:
+            # Fallback to average cost when market quote is unavailable
+            current_price = (st.cost_basis / st.shares) if st.shares > 1e-9 else 0.0
+            price_available = False
+        else:
+            price_available = True
+
+        if prev_close is None:
+            prev_close = current_price
+
+        market_value = st.shares * current_price
+        avg_cost = (st.cost_basis / st.shares) if st.shares > 1e-9 else 0.0
+        unrealized_pnl = market_value - st.cost_basis
+        unrealized_pct = (unrealized_pnl / st.cost_basis * 100.0) if st.cost_basis > 1e-9 else 0.0
+        day_change = current_price - prev_close
+        day_change_pct = (day_change / prev_close * 100.0) if prev_close > 1e-9 else 0.0
+        day_pnl = st.shares * day_change
+
+        entry = {
+            "symbol": sym,
+            "name": quote.get("name", sym),
+            "sector": quote.get("sector", "Desconocido"),
+            "currency": quote.get("currency", "USD"),
+            "shares": round(st.shares, 6),
+            "avg_cost": round(avg_cost * fx_rate, 4),
+            "current_price": round(current_price * fx_rate, 4),
+            "previous_close": round(prev_close * fx_rate, 4),
+            "price_available": price_available,
+            "quote_source": quote.get("source", "unavailable"),
+            "market_state": quote.get("market_state", "UNKNOWN"),
+            "cost_basis": round(st.cost_basis * fx_rate, 2),
+            "market_value": round(market_value * fx_rate, 2),
+            "unrealized_pnl": round(unrealized_pnl * fx_rate, 2),
+            "unrealized_pct": round(unrealized_pct, 2),
+            "realized_pnl": round(st.realized_pnl * fx_rate, 2),
+            "dividends": round(st.dividends * fx_rate, 2),
+            "day_change": round(day_change * fx_rate, 4),
+            "day_change_pct": round(day_change_pct, 2),
+            "day_pnl": round(day_pnl * fx_rate, 2),
+            "weight_pct": 0.0,
+            "first_buy_date": st.first_buy_date,
+            "splits_applied": applied_splits.get(sym, []),
+        }
+
+        if st.shares > 1e-6:
+            positions.append(entry)
+            holdings_value += market_value
+            total_cost_basis += st.cost_basis
+            total_day_pnl += day_pnl
+            prev_holdings_value += st.shares * prev_close
+        else:
+            closed_positions.append(entry)
+
+    total_portfolio_value = holdings_value + cash_balance
+    for pos in positions:
+        raw_val = pos["market_value"] / fx_rate if fx_rate else pos["market_value"]
+        pos["weight_pct"] = round(
+            (raw_val / total_portfolio_value * 100.0) if total_portfolio_value > 1e-9 else 0.0,
+            2,
+        )
+
+    positions.sort(key=lambda p: p["market_value"], reverse=True)
+
+    unrealized_total = holdings_value - total_cost_basis
+    unrealized_total_pct = (unrealized_total / total_cost_basis * 100.0) if total_cost_basis > 1e-9 else 0.0
+    day_pnl_pct = (total_day_pnl / prev_holdings_value * 100.0) if prev_holdings_value > 1e-9 else 0.0
+    total_return = unrealized_total + total_realized_pnl + total_dividends
+
+    return {
+        "summary": {
+            "total_value": round(total_portfolio_value * fx_rate, 2),
+            "holdings_value": round(holdings_value * fx_rate, 2),
+            "cash_balance": round(cash_balance * fx_rate, 2),
+            "cost_basis": round(total_cost_basis * fx_rate, 2),
+            "unrealized_pnl": round(unrealized_total * fx_rate, 2),
+            "unrealized_pct": round(unrealized_total_pct, 2),
+            "realized_pnl": round(total_realized_pnl * fx_rate, 2),
+            "total_dividends": round(total_dividends * fx_rate, 2),
+            "total_return": round(total_return * fx_rate, 2),
+            "day_pnl": round(total_day_pnl * fx_rate, 2),
+            "day_pnl_pct": round(day_pnl_pct, 2),
+            "total_deposited": round(total_deposited * fx_rate, 2),
+            "total_withdrawn": round(total_withdrawn * fx_rate, 2),
+            "fx_rate": round(fx_rate, 6),
+        },
+        "positions": positions,
+        "closed_positions": closed_positions,
+    }
+
+
+def _timeframe_start_date(timeframe: str, first_tx_date: str | None) -> date:
+    today = date.today()
+    tf = timeframe.upper()
+    if tf == "1D":
+        return today - timedelta(days=1)
+    if tf in {"1W", "1S"}:
+        return today - timedelta(days=7)
+    if tf == "1M":
+        return today - timedelta(days=30)
+    if tf == "3M":
+        return today - timedelta(days=90)
+    if tf == "6M":
+        return today - timedelta(days=180)
+    if tf == "YTD":
+        return date(today.year, 1, 1)
+    if tf in {"1Y", "1A"}:
+        return today - timedelta(days=365)
+    if tf in {"5Y", "5A"}:
+        return today - timedelta(days=365 * 5)
+    if first_tx_date:
+        return date.fromisoformat(first_tx_date)
+    return today - timedelta(days=365)
+
+
+def _lookup_price_at_or_before(series_map: dict[str, float], sorted_keys: list[str], target: str) -> float | None:
+    if target in series_map:
+        return series_map[target]
+    # Binary search for latest timestamp <= target
+    lo, hi = 0, len(sorted_keys) - 1
+    ans = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if sorted_keys[mid] <= target:
+            ans = sorted_keys[mid]
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return series_map[ans] if ans is not None else None
+
+
+def compute_performance_series(
+    transactions: list[dict[str, Any]],
+    histories: dict[str, list[dict[str, Any]]],
+    benchmarks: list[str],
+    timeframe: str = "1Y",
+    fx_rate: float = 1.0,
+    splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+    quotes: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """
+    Build a time-weighted return (TWR) comparison series of the portfolio vs benchmarks.
+
+    histories maps symbol -> list of {"ts": "YYYY-MM-DD" or ISO datetime, "close": float}.
+    """
+    adjusted_txs, _ = adjust_transactions_for_splits(
+        transactions=transactions,
+        splits_by_symbol=splits_by_symbol,
+        quotes=quotes,
+        histories=histories,
+    )
+    ordered = sorted(adjusted_txs, key=lambda t: (t["date"], t.get("id", 0)))
+    asset_txs = [t for t in ordered if t["type"] in {"BUY", "SELL"}]
+    first_tx_date = asset_txs[0]["date"] if asset_txs else None
+
+    # Determine unified timeline from benchmark(s) or asset histories
+    primary_bench = benchmarks[0] if benchmarks else "^GSPC"
+    timeline_source = histories.get(primary_bench) or []
+    if not timeline_source:
+        for hist in histories.values():
+            if hist:
+                timeline_source = hist
+                break
+
+    if not timeline_source:
+        return {
+            "timeframe": timeframe,
+            "series": [],
+            "metrics": {
+                "portfolio_return_pct": 0.0,
+                "benchmarks": {},
+                "alpha_vs_primary": 0.0,
+                "max_drawdown_pct": 0.0,
+            },
+        }
+
+    is_intraday = timeframe.upper() in {"1D", "1W", "1S"}
+    start_dt = _timeframe_start_date(timeframe, first_tx_date)
+    start_str = start_dt.isoformat()
+
+    # Build indexed lookups for each symbol
+    sym_maps: dict[str, dict[str, float]] = {}
+    sym_keys: dict[str, list[str]] = {}
+    for sym, pts in histories.items():
+        m = {p["ts"]: float(p["close"]) for p in pts if p.get("close") is not None}
+        sym_maps[sym] = m
+        sym_keys[sym] = sorted(m.keys())
+
+    raw_timestamps = sorted({p["ts"] for p in timeline_source})
+    if not is_intraday:
+        timestamps = [ts for ts in raw_timestamps if ts[:10] >= start_str]
+        if not timestamps:
+            timestamps = raw_timestamps[-30:]
+    else:
+        timestamps = raw_timestamps
+
+    if not timestamps:
+        return {
+            "timeframe": timeframe,
+            "series": [],
+            "metrics": {
+                "portfolio_return_pct": 0.0,
+                "benchmarks": {},
+                "alpha_vs_primary": 0.0,
+                "max_drawdown_pct": 0.0,
+            },
+        }
+
+    # Precompute holdings & net external asset flows per timestamp
+    tx_idx = 0
+    holdings: dict[str, float] = {}
+    cost_basis_by_sym: dict[str, float] = {}
+    twr_factor = 1.0
+    prev_val: float | None = None
+    bench_bases: dict[str, float] = {}
+    peak_twr = 1.0
+    max_drawdown = 0.0
+
+    # Advance transactions strictly before the first timestamp if multi-day,
+    # or up to today for intraday snapshots.
+    first_day = timestamps[0][:10]
+    while tx_idx < len(asset_txs) and (is_intraday or asset_txs[tx_idx]["date"] < first_day):
+        tx = asset_txs[tx_idx]
+        sym = tx["symbol"]
+        sh = float(tx["shares"])
+        pr = float(tx["price"])
+        fee = float(tx.get("fee", 0) or 0)
+        if tx["type"] == "BUY":
+            holdings[sym] = holdings.get(sym, 0.0) + sh
+            cost_basis_by_sym[sym] = cost_basis_by_sym.get(sym, 0.0) + sh * pr + fee
+        elif tx["type"] == "SELL":
+            cur = holdings.get(sym, 0.0)
+            sell_sh = min(sh, cur)
+            avg = (cost_basis_by_sym.get(sym, 0.0) / cur) if cur > 0 else 0.0
+            holdings[sym] = max(0.0, cur - sell_sh)
+            cost_basis_by_sym[sym] = max(0.0, cost_basis_by_sym.get(sym, 0.0) - sell_sh * avg)
+        tx_idx += 1
+
+    series: list[dict[str, Any]] = []
+
+    for ts in timestamps:
+        day_str = ts[:10]
+        net_flow_today = 0.0
+
+        if not is_intraday:
+            while tx_idx < len(asset_txs) and asset_txs[tx_idx]["date"] <= day_str:
+                tx = asset_txs[tx_idx]
+                sym = tx["symbol"]
+                sh = float(tx["shares"])
+                pr = float(tx["price"])
+                fee = float(tx.get("fee", 0) or 0)
+                if tx["type"] == "BUY":
+                    holdings[sym] = holdings.get(sym, 0.0) + sh
+                    cost = sh * pr + fee
+                    cost_basis_by_sym[sym] = cost_basis_by_sym.get(sym, 0.0) + cost
+                    # Value flow at market close or transaction cost
+                    mkt_p = _lookup_price_at_or_before(sym_maps.get(sym, {}), sym_keys.get(sym, []), ts)
+                    net_flow_today += (sh * mkt_p) if mkt_p is not None else cost
+                elif tx["type"] == "SELL":
+                    cur = holdings.get(sym, 0.0)
+                    sell_sh = min(sh, cur)
+                    avg = (cost_basis_by_sym.get(sym, 0.0) / cur) if cur > 0 else 0.0
+                    holdings[sym] = max(0.0, cur - sell_sh)
+                    cost_basis_by_sym[sym] = max(0.0, cost_basis_by_sym.get(sym, 0.0) - sell_sh * avg)
+                    mkt_p = _lookup_price_at_or_before(sym_maps.get(sym, {}), sym_keys.get(sym, []), ts)
+                    net_flow_today -= (sell_sh * mkt_p) if mkt_p is not None else (sell_sh * pr - fee)
+                tx_idx += 1
+
+        portfolio_val = 0.0
+        for sym, sh in holdings.items():
+            if sh <= 1e-9:
+                continue
+            p = _lookup_price_at_or_before(sym_maps.get(sym, {}), sym_keys.get(sym, []), ts)
+            if p is not None:
+                portfolio_val += sh * p
+
+        invested_val = sum(cost_basis_by_sym.values())
+
+        if prev_val is not None and prev_val > 1e-9:
+            step_return = (portfolio_val - net_flow_today) / prev_val - 1.0
+            # Guard against extreme single-day artifact if a symbol was briefly missing
+            if -0.9 < step_return < 5.0:
+                twr_factor *= 1.0 + step_return
+        if portfolio_val > 1e-9:
+            prev_val = portfolio_val
+
+        portfolio_pct = (twr_factor - 1.0) * 100.0
+        peak_twr = max(peak_twr, twr_factor)
+        dd = (twr_factor / peak_twr - 1.0) * 100.0
+        max_drawdown = min(max_drawdown, dd)
+
+        point: dict[str, Any] = {
+            "ts": ts,
+            "portfolio_pct": round(portfolio_pct, 2),
+            "portfolio_value": round(portfolio_val * fx_rate, 2),
+            "invested_capital": round(invested_val * fx_rate, 2),
+        }
+
+        for b_sym in benchmarks:
+            b_price = _lookup_price_at_or_before(sym_maps.get(b_sym, {}), sym_keys.get(b_sym, []), ts)
+            if b_price is not None and b_price > 1e-9:
+                if b_sym not in bench_bases:
+                    bench_bases[b_sym] = b_price
+                b_pct = (b_price / bench_bases[b_sym] - 1.0) * 100.0
+                point[b_sym] = round(b_pct, 2)
+            else:
+                point[b_sym] = None
+
+        series.append(point)
+
+    last = series[-1] if series else {}
+    bench_returns: dict[str, float] = {}
+    for b_sym in benchmarks:
+        val = last.get(b_sym)
+        bench_returns[b_sym] = round(float(val), 2) if val is not None else 0.0
+
+    port_ret = round(float(last.get("portfolio_pct", 0.0)), 2)
+    primary_ret = bench_returns.get(primary_bench, 0.0)
+
+    return {
+        "timeframe": timeframe,
+        "series": series,
+        "metrics": {
+            "portfolio_return_pct": port_ret,
+            "benchmarks": bench_returns,
+            "alpha_vs_primary": round(port_ret - primary_ret, 2),
+            "max_drawdown_pct": round(max_drawdown, 2),
+        },
+    }

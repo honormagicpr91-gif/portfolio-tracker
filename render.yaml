@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: portafolio-inversiones
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: INVITE_CODE
+        sync: false

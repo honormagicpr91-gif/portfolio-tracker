@@ -1,0 +1,457 @@
+"""FastAPI backend server for the Investment Portfolio Tracker (multi-user + cloud ready)."""
+
+from __future__ import annotations
+
+import hmac
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import db
+import importer
+import market_data
+import portfolio_engine
+
+SESSION_COOKIE = "pt_session"
+SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+
+app = FastAPI(title="Portfolio Tracker API", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(..., min_length=2, max_length=40)
+    display_name: str = Field(default="", max_length=60)
+    password: str = Field(..., min_length=4, max_length=128)
+    invite_code: str = Field(default="")
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class TransactionIn(BaseModel):
+    date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    type: str
+    symbol: str = "CASH"
+    shares: float = Field(default=0, ge=0)
+    price: float = Field(default=0, ge=0)
+    fee: float = Field(default=0, ge=0)
+    currency: str = "USD"
+    notes: str = ""
+
+
+class SettingsIn(BaseModel):
+    display_currency: str | None = None
+    default_benchmark: str | None = None
+    refresh_interval_sec: str | None = None
+    finnhub_api_key: str | None = None
+
+
+class BenchmarkIn(BaseModel):
+    symbol: str
+    name: str = ""
+
+
+class ImportTextIn(BaseModel):
+    text: str
+    filename: str = "pasted.csv"
+
+
+class ImportCommitIn(BaseModel):
+    rows: list[TransactionIn]
+    replace: bool = False
+
+
+def _get_invite_code() -> str:
+    return os.environ.get("INVITE_CODE", "").strip()
+
+
+def _extract_token(request: Request) -> str:
+    cookie_token = request.cookies.get(SESSION_COOKIE, "")
+    if cookie_token:
+        return cookie_token
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _set_session_cookie(request: Request, response: Response, token: str) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+
+
+def require_user(request: Request) -> dict[str, Any]:
+    token = _extract_token(request)
+    user = db.get_user_by_session(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Inicia sesión para ver tu portafolio.")
+    return user
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    db.init_db()
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "database": "postgres" if db.is_postgres() else "sqlite",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Auth Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request) -> dict[str, Any]:
+    token = _extract_token(request)
+    user = db.get_user_by_session(token) if token else None
+    user_count = db.count_users()
+    legacy_tx_count = db.count_all_transactions() if user_count == 0 else 0
+    return {
+        "authenticated": user is not None,
+        "user": user,
+        "has_users": user_count > 0,
+        "legacy_tx_count": legacy_tx_count,
+        "requires_invite_code": bool(_get_invite_code()),
+    }
+
+
+@app.post("/api/auth/register", status_code=201)
+def auth_register(payload: RegisterIn, request: Request, response: Response) -> dict[str, Any]:
+    expected_code = _get_invite_code()
+    if expected_code:
+        if not hmac.compare_digest(payload.invite_code.strip(), expected_code):
+            raise HTTPException(status_code=403, detail="Código de invitación incorrecto.")
+
+    try:
+        user = db.create_user(
+            username=payload.username,
+            display_name=payload.display_name,
+            password=payload.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    token = db.create_session(user["id"])
+    _set_session_cookie(request, response, token)
+    return {"user": user, "authenticated": True}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: LoginIn, request: Request, response: Response) -> dict[str, Any]:
+    user = db.authenticate_user(payload.username, payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos.")
+    token = db.create_session(user["id"])
+    _set_session_cookie(request, response, token)
+    return {"user": user, "authenticated": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    token = _extract_token(request)
+    if token:
+        db.delete_session(token)
+    response.delete_cookie(key=SESSION_COOKIE, path="/")
+    return {"logged_out": True}
+
+
+# ---------------------------------------------------------------------------
+# Portfolio & Market Endpoints (strictly scoped per logged-in user)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/portfolio")
+def get_portfolio(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = user["id"]
+    settings = db.get_settings(user_id=uid)
+    txs = db.list_transactions(user_id=uid)
+    symbols = portfolio_engine.get_open_symbols(txs)
+    all_asset_symbols = sorted(
+        {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
+    )
+    quotes = market_data.get_quotes(symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
+    splits = market_data.get_splits(all_asset_symbols)
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    computed = portfolio_engine.compute_portfolio_state(
+        txs,
+        quotes,
+        fx_rate=fx_rate,
+        splits_by_symbol=splits,
+    )
+
+    sources = {q.get("source") for q in quotes.values()}
+    unavailable_count = sum(1 for q in quotes.values() if q.get("source") == "unavailable")
+    return {
+        **computed,
+        "display_currency": currency,
+        "last_updated": datetime.now(timezone.utc).isoformat(),
+        "data_sources": sorted(s for s in sources if s),
+        "unavailable_quotes": unavailable_count,
+        "transaction_count": len(txs),
+    }
+
+
+@app.get("/api/performance")
+def get_performance(
+    timeframe: str = Query(default="1Y"),
+    benchmarks: str = Query(default="^GSPC"),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    settings = db.get_settings(user_id=uid)
+    txs = db.list_transactions(user_id=uid)
+    bench_list = [b.strip().upper() for b in benchmarks.split(",") if b.strip()] or ["^GSPC"]
+    asset_symbols = sorted(
+        {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
+    )
+    all_symbols = sorted(set(asset_symbols) | set(bench_list))
+    histories = market_data.get_histories(all_symbols, timeframe=timeframe)
+    splits = market_data.get_splits(asset_symbols)
+    quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
+    fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
+    result = portfolio_engine.compute_performance_series(
+        transactions=txs,
+        histories=histories,
+        benchmarks=bench_list,
+        timeframe=timeframe,
+        fx_rate=fx_rate,
+        splits_by_symbol=splits,
+        quotes=quotes,
+    )
+    return {
+        **result,
+        "display_currency": settings.get("display_currency", "USD"),
+        "benchmarks_requested": bench_list,
+    }
+
+
+@app.get("/api/asset/{symbol}")
+def get_asset_detail(
+    symbol: str,
+    timeframe: str = Query(default="1Y"),
+    benchmark: str = Query(default="^GSPC"),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    clean_sym = symbol.upper().strip()
+    clean_bench = benchmark.upper().strip() or "^GSPC"
+    settings = db.get_settings(user_id=uid)
+    txs = [t for t in db.list_transactions(user_id=uid) if t["symbol"] == clean_sym]
+    quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
+    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe)
+    splits = market_data.get_splits([clean_sym])
+    adjusted_txs, applied_splits = portfolio_engine.adjust_transactions_for_splits(
+        transactions=txs,
+        splits_by_symbol=splits,
+        quotes=quotes,
+        histories=histories,
+    )
+    fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
+
+    asset_hist = histories.get(clean_sym, [])
+    bench_hist = histories.get(clean_bench, [])
+    bench_map = {p["ts"]: p["close"] for p in bench_hist}
+
+    series: list[dict[str, Any]] = []
+    if asset_hist:
+        base_asset = asset_hist[0]["close"]
+        base_bench: float | None = None
+        for pt in asset_hist:
+            ts = pt["ts"]
+            close = pt["close"]
+            b_close = bench_map.get(ts)
+            if b_close is not None and base_bench is None:
+                base_bench = b_close
+            asset_pct = ((close / base_asset) - 1.0) * 100.0 if base_asset else 0.0
+            bench_pct = ((b_close / base_bench) - 1.0) * 100.0 if (b_close and base_bench) else None
+            series.append(
+                {
+                    "ts": ts,
+                    "price": round(close * fx_rate, 4),
+                    "asset_pct": round(asset_pct, 2),
+                    "benchmark_pct": round(bench_pct, 2) if bench_pct is not None else None,
+                }
+            )
+
+    return {
+        "symbol": clean_sym,
+        "benchmark": clean_bench,
+        "timeframe": timeframe,
+        "display_currency": settings.get("display_currency", "USD"),
+        "quote": quotes.get(clean_sym, {}),
+        "series": series,
+        "transactions": adjusted_txs,
+        "splits_applied": applied_splits.get(clean_sym, []),
+    }
+
+
+@app.get("/api/transactions")
+def list_transactions(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, Any]]:
+    return db.list_transactions(user_id=user["id"])
+
+
+@app.post("/api/transactions", status_code=201)
+def create_transaction(
+    payload: TransactionIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        return db.create_transaction(payload.model_dump(), user_id=user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/transactions/{tx_id}")
+def update_transaction(
+    tx_id: int,
+    payload: TransactionIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        updated = db.update_transaction(tx_id, payload.model_dump(), user_id=user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Transacción no encontrada")
+    return updated
+
+
+@app.delete("/api/transactions/{tx_id}")
+def delete_transaction(
+    tx_id: int,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    if not db.delete_transaction(tx_id, user_id=user["id"]):
+        raise HTTPException(status_code=404, detail="Transacción no encontrada")
+    return {"deleted": True}
+
+
+@app.post("/api/transactions/seed")
+def seed_transactions(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    created = db.seed_demo_transactions(user_id=user["id"])
+    return {"seeded": len(created)}
+
+
+@app.delete("/api/transactions")
+def clear_all_transactions(user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    db.clear_transactions(user_id=user["id"])
+    return {"cleared": True}
+
+
+@app.post("/api/import/preview-file")
+async def preview_import_file(
+    file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    raw = await file.read()
+    return importer.parse_transactions_data(raw, filename=file.filename or "import.csv")
+
+
+@app.post("/api/import/preview-text")
+def preview_import_text(
+    payload: ImportTextIn,
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    return importer.parse_transactions_data(payload.text, filename=payload.filename)
+
+
+@app.post("/api/import/commit")
+def commit_import(
+    payload: ImportCommitIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, int]:
+    try:
+        count = db.create_transactions_bulk(
+            [row.model_dump() for row in payload.rows],
+            replace=payload.replace,
+            user_id=user["id"],
+        )
+        return {"imported": count}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/search")
+def search_tickers(
+    q: str = Query(default=""),
+    _user: dict[str, Any] = Depends(require_user),
+) -> list[dict[str, str]]:
+    return market_data.search_tickers(q)
+
+
+@app.get("/api/benchmarks")
+def get_benchmarks(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, str]]:
+    return db.list_benchmarks(user_id=user["id"])
+
+
+@app.post("/api/benchmarks", status_code=201)
+def add_benchmark(
+    payload: BenchmarkIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, str]:
+    if not payload.symbol.strip():
+        raise HTTPException(status_code=400, detail="El símbolo es obligatorio")
+    return db.add_benchmark(payload.symbol, payload.name, user_id=user["id"])
+
+
+@app.get("/api/settings")
+def get_settings(user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+    return db.get_settings(user_id=user["id"])
+
+
+@app.put("/api/settings")
+def put_settings(
+    payload: SettingsIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, str]:
+    return db.update_settings(payload.model_dump(exclude_none=True), user_id=user["id"])
+
+
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str) -> FileResponse:
+        target = FRONTEND_DIST / full_path
+        if full_path and target.exists() and target.is_file():
+            return FileResponse(str(target))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))

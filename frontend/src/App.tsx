@@ -1,0 +1,1104 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  BarChart2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Database,
+  FileSpreadsheet,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings as SettingsIcon,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react'
+import { api } from './api'
+import { AllocationChart } from './components/AllocationChart'
+import { AssetDetailModal } from './components/AssetDetailModal'
+import { AuthScreen } from './components/AuthScreen'
+import { ImportModal } from './components/ImportModal'
+import { PerformanceChart } from './components/PerformanceChart'
+import { PositionsTable } from './components/PositionsTable'
+import { SettingsModal } from './components/SettingsModal'
+import { TransactionModal, TransactionsPanel } from './components/TransactionsPanel'
+import type {
+  AuthStatusResponse,
+  AuthUser,
+  BenchmarkItem,
+  PerformanceResponse,
+  PortfolioResponse,
+  SearchResult,
+  Settings,
+  Timeframe,
+  Transaction,
+} from './types'
+import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from './utils/format'
+
+type Tab = 'overview' | 'positions' | 'transactions'
+
+function RobinhoodFeatherIcon({ color }: { color: string }) {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <path
+        d="M19.5 3.5C14.2 3.8 9.7 6.9 7.3 11.7L5 16.5L6.5 17.5L8.6 13.7C9.6 14.3 10.8 14.5 12 14.3C10.5 16.1 8.4 17.3 6 17.8L4.5 20.5H6.8L8.1 18.2C13.9 17.5 18.8 12.6 19.5 6.8V3.5Z"
+        fill={color}
+      />
+    </svg>
+  )
+}
+
+export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null)
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+
+  const [tab, setTab] = useState<Tab>('overview')
+  const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
+  const [performance, setPerformance] = useState<PerformanceResponse | null>(null)
+  const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [benchmarks, setBenchmarks] = useState<BenchmarkItem[]>([])
+  const [settings, setSettings] = useState<Settings>({
+    display_currency: 'USD',
+    default_benchmark: '^GSPC',
+    refresh_interval_sec: '30',
+    finnhub_api_key: '',
+  })
+
+  const [timeframe, setTimeframe] = useState<Timeframe>('1Y')
+  const [selectedBenchmarks, setSelectedBenchmarks] = useState<string[]>(['^GSPC'])
+  const [loadingPortfolio, setLoadingPortfolio] = useState(true)
+  const [loadingPerf, setLoadingPerf] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [marketResults, setMarketResults] = useState<SearchResult[]>([])
+  const [searchingMarket, setSearchingMarket] = useState(false)
+  const searchBoxRef = useRef<HTMLDivElement | null>(null)
+  const [buyingPowerExpanded, setBuyingPowerExpanded] = useState(false)
+  const [sidebarMetric, setSidebarMetric] = useState<'day' | 'total'>('day')
+
+  const [txModalOpen, setTxModalOpen] = useState(false)
+  const [presetBuy, setPresetBuy] = useState<{ symbol: string; price?: number } | null>(null)
+  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [clearModalOpen, setClearModalOpen] = useState(false)
+  const [clearingPortfolio, setClearingPortfolio] = useState(false)
+  const [selectedAsset, setSelectedAsset] = useState<{
+    symbol: string
+    name?: string
+  } | null>(null)
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const st = await api.getAuthStatus()
+      setAuthStatus(st)
+      setCurrentUser(st.authenticated ? st.user : null)
+    } catch {
+      setCurrentUser(null)
+    } finally {
+      setAuthChecked(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    checkAuth()
+  }, [checkAuth])
+
+  const loadCore = useCallback(async () => {
+    if (!currentUser) return
+    try {
+      const [portRes, txRes, benchRes, setRes] = await Promise.all([
+        api.getPortfolio(),
+        api.getTransactions(),
+        api.getBenchmarks(),
+        api.getSettings(),
+      ])
+      setPortfolio(portRes)
+      setTransactions(txRes)
+      setBenchmarks(benchRes)
+      setSettings(setRes)
+      setErrorMsg('')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error conectando con el servidor')
+    } finally {
+      setLoadingPortfolio(false)
+    }
+  }, [currentUser])
+
+  const loadPerformance = useCallback(async () => {
+    if (!currentUser) return
+    setLoadingPerf(true)
+    try {
+      const perf = await api.getPerformance(timeframe, selectedBenchmarks)
+      setPerformance(perf)
+    } catch {
+      // handled gracefully in chart empty state
+    } finally {
+      setLoadingPerf(false)
+    }
+  }, [currentUser, timeframe, selectedBenchmarks])
+
+  useEffect(() => {
+    if (currentUser) {
+      setLoadingPortfolio(true)
+      loadCore()
+    }
+  }, [currentUser, loadCore])
+
+  useEffect(() => {
+    if (currentUser) {
+      loadPerformance()
+    }
+  }, [currentUser, loadPerformance])
+
+  const handleLogout = async () => {
+    try {
+      await api.logout()
+    } finally {
+      setCurrentUser(null)
+      setPortfolio(null)
+      setPerformance(null)
+      setTransactions([])
+      setSelectedAsset(null)
+      setTab('overview')
+      await checkAuth()
+    }
+  }
+
+  const handleManualRefresh = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await Promise.all([loadCore(), loadPerformance()])
+    } finally {
+      setRefreshing(false)
+    }
+  }, [loadCore, loadPerformance])
+
+  // Auto-refresh quotes
+  useEffect(() => {
+    if (!currentUser) return
+    const sec = Number(settings.refresh_interval_sec || 0)
+    if (!Number.isFinite(sec) || sec <= 0) return
+    const interval = setInterval(() => {
+      loadCore()
+    }, sec * 1000)
+    return () => clearInterval(interval)
+  }, [currentUser, settings.refresh_interval_sec, loadCore])
+
+  const handleToggleBenchmark = (sym: string) => {
+    setSelectedBenchmarks((prev) => {
+      if (prev.includes(sym)) {
+        return prev.length > 1 ? prev.filter((s) => s !== sym) : prev
+      }
+      return [...prev, sym]
+    })
+  }
+
+  const handleAddCustomBenchmark = async (symbol: string, name: string) => {
+    const added = await api.addBenchmark(symbol, name)
+    setBenchmarks((prev) => (prev.some((b) => b.symbol === added.symbol) ? prev : [...prev, added]))
+    setSelectedBenchmarks((prev) => (prev.includes(added.symbol) ? prev : [...prev, added.symbol]))
+  }
+
+  const handleSeedDemo = async () => {
+    setRefreshing(true)
+    try {
+      await api.seedDemo()
+      await Promise.all([loadCore(), loadPerformance()])
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const handleDeleteTx = async (id: number) => {
+    await api.deleteTransaction(id)
+    await Promise.all([loadCore(), loadPerformance()])
+  }
+
+  // Close global search dropdown on outside click
+  useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSearchOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [])
+
+  // Live global market ticker search (e.g. KKR, AAPL, QQQ, BTC-USD)
+  useEffect(() => {
+    if (!currentUser) return
+    const q = searchQuery.trim()
+    if (!q) {
+      setMarketResults([])
+      setSearchingMarket(false)
+      return
+    }
+    let active = true
+    setSearchingMarket(true)
+    const timer = setTimeout(() => {
+      api
+        .searchTickers(q)
+        .then((res) => {
+          if (active) setMarketResults(res)
+        })
+        .catch(() => {
+          if (active) setMarketResults([])
+        })
+        .finally(() => {
+          if (active) setSearchingMarket(false)
+        })
+    }, 220)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [searchQuery])
+
+  const handleClearPortfolio = async () => {
+    setClearingPortfolio(true)
+    try {
+      await api.clearTransactions()
+      setClearModalOpen(false)
+      setSelectedAsset(null)
+      setTab('overview')
+      await Promise.all([loadCore(), loadPerformance()])
+    } finally {
+      setClearingPortfolio(false)
+    }
+  }
+
+  const currency = portfolio?.display_currency ?? settings.display_currency ?? 'USD'
+  const summary = portfolio?.summary ?? null
+  const positions = portfolio?.positions ?? []
+  const isEmpty = !loadingPortfolio && (portfolio?.transaction_count ?? 0) === 0
+
+  const matchingOwnedPositions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return []
+    return positions.filter(
+      (p) =>
+        p.symbol.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.sector.toLowerCase().includes(q)
+    )
+  }, [positions, searchQuery])
+
+  const selectedPositionObj = useMemo(
+    () =>
+      selectedAsset
+        ? positions.find((p) => p.symbol === selectedAsset.symbol) ?? null
+        : null,
+    [selectedAsset, positions]
+  )
+
+  // Signature Robinhood dynamic accent: #00C805 (green) vs #FF5000 (red-orange)
+  const isPositivePeriod = useMemo(() => {
+    if (timeframe === '1D' && summary) return summary.day_pnl >= 0
+    if (performance?.metrics) return performance.metrics.portfolio_return_pct >= 0
+    return (summary?.unrealized_pnl ?? 0) >= 0
+  }, [timeframe, summary, performance])
+
+  const accentColor = isPositivePeriod ? '#00C805' : '#FF5000'
+
+  const handleSelectSymbol = (sym: string, name?: string) => {
+    const clean = sym.trim().toUpperCase()
+    if (!clean) return
+    setSelectedAsset({ symbol: clean, name })
+    setSearchOpen(false)
+  }
+
+  const handleQuickCompareFromSearch = async (symbol: string, name: string) => {
+    await handleAddCustomBenchmark(symbol, name || symbol)
+    setSearchOpen(false)
+    setSearchQuery('')
+    setTab('overview')
+  }
+
+  const lastUpdatedLabel = portfolio?.last_updated
+    ? new Date(portfolio.last_updated).toLocaleTimeString('es-MX', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : '—'
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-black text-sm text-[#8c939a]">
+        Cargando portafolio...
+      </div>
+    )
+  }
+
+  if (!currentUser && authStatus) {
+    return (
+      <AuthScreen
+        status={authStatus}
+        onAuthenticated={(user) => {
+          setCurrentUser(user)
+          setAuthStatus((prev) =>
+            prev ? { ...prev, authenticated: true, user, has_users: true } : prev
+          )
+        }}
+      />
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-black text-white">
+      {/* Robinhood Minimalist Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-[#1e2125] bg-black/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-[1260px] items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6">
+          {/* Left: Brand mark + Robinhood-style inline search */}
+          <div className="flex flex-1 items-center gap-3 sm:gap-5">
+            <button
+              type="button"
+              onClick={() => setTab('overview')}
+              className="flex shrink-0 items-center gap-2 text-left transition hover:opacity-85"
+            >
+              <RobinhoodFeatherIcon color={accentColor} />
+              <span className="hidden max-w-[140px] truncate text-[16px] font-bold tracking-tight text-white sm:inline">
+                {currentUser?.display_name || 'Portafolio'}
+              </span>
+            </button>
+
+            <div ref={searchBoxRef} className="relative max-w-md flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6c737a]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setSearchOpen(true)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSearchOpen(false)
+                    return
+                  }
+                  if (e.key === 'Enter') {
+                    const q = searchQuery.trim()
+                    if (!q) return
+                    if (matchingOwnedPositions.length > 0) {
+                      handleSelectSymbol(matchingOwnedPositions[0].symbol, matchingOwnedPositions[0].name)
+                    } else if (marketResults.length > 0) {
+                      handleSelectSymbol(marketResults[0].symbol, marketResults[0].name)
+                    } else {
+                      handleSelectSymbol(q.toUpperCase())
+                    }
+                  }
+                }}
+                placeholder="Buscar acción o ticker (ej. KKR, AAPL, NVDA, QQQ)"
+                className="h-9 w-full rounded border border-[#26292e] bg-black pl-9 pr-8 text-[13px] text-white placeholder-[#6c737a] transition focus:border-[#4b525a] focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setMarketResults([])
+                    setSearchOpen(false)
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[#6c737a] hover:text-white"
+                  aria-label="Limpiar búsqueda"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {/* Robinhood Global Search Dropdown */}
+              {searchOpen && searchQuery.trim().length > 0 && (
+                <div className="absolute left-0 right-0 top-10 z-50 max-h-[420px] overflow-y-auto rounded-md border border-[#3a3f47] bg-[#121417] shadow-2xl">
+                  {/* Owned matches */}
+                  {matchingOwnedPositions.length > 0 && (
+                    <div>
+                      <div className="border-b border-[#1e2125] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                        En tu cartera
+                      </div>
+                      {matchingOwnedPositions.map((pos) => (
+                        <div
+                          key={pos.symbol}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition hover:bg-[#1a1d21]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSymbol(pos.symbol, pos.name)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-white">{pos.symbol}</span>
+                              <span className="truncate text-xs text-[#9ba3ab]">{pos.name}</span>
+                            </div>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span
+                              className="text-xs font-semibold tabular-nums"
+                              style={{ color: pos.day_change_pct >= 0 ? '#00C805' : '#FF5000' }}
+                            >
+                              {formatPct(pos.day_change_pct)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickCompareFromSearch(pos.symbol, pos.symbol)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#26292e] bg-black px-2 py-0.5 text-[10px] font-semibold text-[#d4d8dd] hover:border-[#60a5fa] hover:text-white"
+                              title="Comparar en gráfica principal"
+                            >
+                              <TrendingUp className="h-3 w-3 text-[#60a5fa]" />
+                              Comparar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Global Market Results */}
+                  <div>
+                    <div className="flex items-center justify-between border-b border-[#1e2125] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                      <span>Mercado global</span>
+                      {searchingMarket && <span className="text-[#00C805]">Buscando...</span>}
+                    </div>
+
+                    {!searchingMarket && marketResults.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSymbol(searchQuery.trim().toUpperCase())}
+                        className="flex w-full items-center justify-between px-3.5 py-3 text-left text-xs transition hover:bg-[#1a1d21]"
+                      >
+                        <span className="text-[#d4d8dd]">
+                          Abrir ticker directo{' '}
+                          <strong className="text-white">{searchQuery.trim().toUpperCase()}</strong>
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#00C805]">Ver gráfica →</span>
+                      </button>
+                    ) : (
+                      marketResults.map((item) => (
+                        <div
+                          key={`${item.symbol}-${item.exchange}`}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition hover:bg-[#1a1d21]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSymbol(item.symbol, item.name)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-white">{item.symbol}</span>
+                              <span className="truncate text-xs text-[#9ba3ab]">{item.name}</span>
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-[#6c737a]">
+                              {item.exchange} · {item.type}
+                            </div>
+                          </button>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleQuickCompareFromSearch(item.symbol, item.symbol)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#26292e] bg-black px-2 py-0.5 text-[10px] font-semibold text-[#d4d8dd] hover:border-[#60a5fa] hover:text-white"
+                              title="Agregar a la gráfica comparativa"
+                            >
+                              <TrendingUp className="h-3 w-3 text-[#60a5fa]" />
+                              Comparar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearchOpen(false)
+                                setEditingTx(null)
+                                setPresetBuy({ symbol: item.symbol })
+                                setTxModalOpen(true)
+                              }}
+                              className="rounded-full bg-[#00C805]/15 px-2 py-0.5 text-[10px] font-bold text-[#00C805] hover:bg-[#00C805]/25"
+                            >
+                              + Comprar
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Flat Robinhood nav links + action controls */}
+          <div className="flex items-center gap-1 sm:gap-4">
+            <nav className="hidden items-center gap-5 md:flex">
+              {[
+                { id: 'overview', label: 'Inversión' },
+                { id: 'positions', label: 'Posiciones' },
+                { id: 'transactions', label: 'Historial' },
+              ].map((item) => {
+                const active = tab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id as Tab)}
+                    style={active ? { color: accentColor } : undefined}
+                    className={`py-1 text-[13px] font-semibold transition ${
+                      active ? '' : 'text-white hover:text-[#9ba3ab]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
+            </nav>
+
+            <span className="hidden h-4 w-px bg-[#26292e] md:block" />
+
+            <div className="flex items-center gap-1 sm:gap-1.5">
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={refreshing}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9ba3ab] transition hover:bg-[#1a1d21] hover:text-white disabled:opacity-40"
+                title={`Actualizar cotizaciones (${lastUpdatedLabel})`}
+              >
+                <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9ba3ab] transition hover:bg-[#1a1d21] hover:text-white"
+                title="Importar Excel o CSV"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs font-semibold text-[#9ba3ab] transition hover:bg-[#1a1d21] hover:text-white"
+                title="Ajustes y moneda"
+              >
+                <SettingsIcon className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{currency}</span>
+              </button>
+
+              {!isEmpty && (
+                <button
+                  type="button"
+                  onClick={() => setClearModalOpen(true)}
+                  className="hidden h-8 w-8 items-center justify-center rounded-full text-[#6c737a] transition hover:bg-[#1a1d21] hover:text-[#FF5000] sm:inline-flex"
+                  title="Borrar toda la cartera"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTx(null)
+                  setPresetBuy(null)
+                  setTxModalOpen(true)
+                }}
+                style={{ backgroundColor: accentColor }}
+                className="ml-0.5 hidden h-9 items-center gap-1 rounded-full px-4 text-[13px] font-bold text-black transition hover:opacity-90 active:scale-[0.98] md:inline-flex"
+              >
+                <Plus className="h-4 w-4 stroke-[2.5]" />
+                <span>Operar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#26292e] px-2.5 text-xs font-semibold text-[#9ba3ab] transition hover:border-[#4b525a] hover:text-white"
+                title={`Cerrar sesión (${currentUser?.username ?? ''}) o cambiar de cartera`}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Salir</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1260px] px-4 pb-24 pt-6 sm:px-6 md:pb-10">
+        {errorMsg && (
+          <div className="mb-6 flex items-center gap-2 rounded-md border border-[#FF5000]/40 bg-[#FF5000]/10 px-4 py-3 text-sm text-[#FF5000]">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {(portfolio?.unavailable_quotes ?? 0) > 0 && (
+          <div className="mb-6 flex items-center gap-2 rounded-md border border-[#26292e] bg-[#121417] px-4 py-2.5 text-xs text-[#9ba3ab]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#FFD600]" />
+            <span>
+              Algunas cotizaciones no estuvieron disponibles temporalmente; se usa el costo promedio como referencia.
+            </span>
+          </div>
+        )}
+
+        {isEmpty ? (
+          <div className="mx-auto max-w-2xl rounded-lg border border-[#26292e] bg-[#121417] p-8 text-center sm:p-12">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#00C805]/15">
+              <RobinhoodFeatherIcon color="#00C805" />
+            </div>
+            <h1 className="mt-4 text-2xl font-bold text-white">
+              Empieza tu portafolio
+            </h1>
+            <p className="mx-auto mt-2 max-w-md text-sm text-[#9ba3ab]">
+              Registra tu primera compra o depósito, importa un archivo CSV/Excel, o carga un portafolio de ejemplo con acciones reales.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTx(null)
+                  setPresetBuy(null)
+                  setTxModalOpen(true)
+                }}
+                className="inline-flex items-center gap-2 rounded-full bg-[#00C805] px-6 py-2.5 text-sm font-bold text-black transition hover:opacity-90"
+              >
+                <Plus className="h-4 w-4 stroke-[2.5]" />
+                Registrar operación
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-full border border-[#26292e] bg-black px-5 py-2.5 text-sm font-semibold text-white transition hover:border-[#4b525a]"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-[#00C805]" />
+                Importar CSV / Excel
+              </button>
+              <button
+                type="button"
+                onClick={handleSeedDemo}
+                disabled={refreshing}
+                className="inline-flex items-center gap-2 rounded-full border border-[#26292e] bg-black px-5 py-2.5 text-sm font-semibold text-[#9ba3ab] transition hover:border-[#4b525a] hover:text-white"
+              >
+                <Database className="h-4 w-4" />
+                Cargar ejemplo
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {tab === 'overview' && (
+              <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+                {/* LEFT MAIN COLUMN (~68% — Pure Robinhood Canvas) */}
+                <div className="space-y-8 lg:col-span-8">
+                  <PerformanceChart
+                    summary={summary}
+                    performance={performance}
+                    loading={loadingPerf}
+                    timeframe={timeframe}
+                    onTimeframeChange={setTimeframe}
+                    selectedBenchmarks={selectedBenchmarks}
+                    onToggleBenchmark={handleToggleBenchmark}
+                    availableBenchmarks={benchmarks}
+                    onAddCustomBenchmark={handleAddCustomBenchmark}
+                    currency={currency}
+                    accentColor={accentColor}
+                  />
+
+                  {/* Classic Robinhood Expandable Buying Power Row */}
+                  <section className="border-b border-[#26292e] pb-5">
+                    <button
+                      type="button"
+                      onClick={() => setBuyingPowerExpanded((v) => !v)}
+                      className="flex w-full items-center justify-between py-1 text-left transition hover:opacity-85"
+                    >
+                      <span className="text-[15px] font-bold text-white">Poder de compra</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[15px] font-bold text-white tabular-nums">
+                          {summary ? formatCurrency(summary.cash_balance, currency) : '—'}
+                        </span>
+                        {buyingPowerExpanded ? (
+                          <ChevronUp className="h-4 w-4 text-[#8c939a]" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-[#8c939a]" />
+                        )}
+                      </div>
+                    </button>
+
+                    {buyingPowerExpanded && summary && (
+                      <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-[#1e2125] pt-4 text-[13px] sm:grid-cols-4">
+                        <div>
+                          <div className="text-[#8c939a]">Valor en activos</div>
+                          <div className="mt-0.5 font-semibold text-white tabular-nums">
+                            {formatCurrency(summary.holdings_value, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#8c939a]">Costo invertido</div>
+                          <div className="mt-0.5 font-semibold text-white tabular-nums">
+                            {formatCurrency(summary.cost_basis, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#8c939a]">Ganancia realizada</div>
+                          <div
+                            className="mt-0.5 font-semibold tabular-nums"
+                            style={{
+                              color: summary.realized_pnl >= 0 ? '#00C805' : '#FF5000',
+                            }}
+                          >
+                            {formatSignedCurrency(summary.realized_pnl, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[#8c939a]">Dividendos</div>
+                          <div className="mt-0.5 font-semibold text-white tabular-nums">
+                            {formatCurrency(summary.total_dividends, currency)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Mapa de Calor — Clean flat integration */}
+                  <AllocationChart
+                    positions={positions}
+                    cashBalance={summary?.cash_balance ?? 0}
+                    currency={currency}
+                    onSelectSymbol={handleSelectSymbol}
+                  />
+
+                  {/* Positions Table */}
+                  <PositionsTable
+                    positions={positions}
+                    currency={currency}
+                    onSelectSymbol={handleSelectSymbol}
+                  />
+                </div>
+
+                {/* RIGHT STICKY SIDEBAR (~32% — Authentic Robinhood Watchlist / Stocks Panel) */}
+                <aside className="lg:sticky lg:top-20 lg:col-span-4">
+                  <div className="overflow-hidden rounded-md border border-[#26292e] bg-[#121417]">
+                    {/* Sidebar Header */}
+                    <div className="flex items-center justify-between border-b border-[#26292e] px-5 py-4">
+                      <div>
+                        <h2 className="text-[15px] font-bold text-white">Posiciones</h2>
+                        <div className="mt-0.5 text-[11px] text-[#8c939a]">
+                          {positions.length}{' '}
+                          {positions.length === 1 ? 'acción' : 'acciones'} · Act. {lastUpdatedLabel}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setSidebarMetric('day')}
+                          style={sidebarMetric === 'day' ? { color: accentColor } : undefined}
+                          className={
+                            sidebarMetric === 'day'
+                              ? ''
+                              : 'text-[#8c939a] transition hover:text-white'
+                          }
+                        >
+                          Hoy
+                        </button>
+                        <span className="text-[#26292e]">/</span>
+                        <button
+                          type="button"
+                          onClick={() => setSidebarMetric('total')}
+                          style={sidebarMetric === 'total' ? { color: accentColor } : undefined}
+                          className={
+                            sidebarMetric === 'total'
+                              ? ''
+                              : 'text-[#8c939a] transition hover:text-white'
+                          }
+                        >
+                          Total
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Stock Rows */}
+                    <div className="max-h-[430px] divide-y divide-[#1e2125] overflow-y-auto">
+                      {positions.length === 0 ? (
+                        <div className="px-5 py-8 text-center text-xs text-[#8c939a]">
+                          Sin posiciones activas
+                        </div>
+                      ) : (
+                        positions.map((pos) => {
+                          const pct =
+                            sidebarMetric === 'day' ? pos.day_change_pct : pos.unrealized_pct
+                          const isUp = pct >= 0
+                          const rowColor = isUp ? '#00C805' : '#FF5000'
+                          return (
+                            <button
+                              key={pos.symbol}
+                              type="button"
+                              onClick={() => handleSelectSymbol(pos.symbol, pos.name)}
+                              className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-[#1a1d21]"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-bold text-white">
+                                  {pos.symbol}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#8c939a] tabular-nums">
+                                  {formatShares(pos.shares)} títulos
+                                </div>
+                              </div>
+
+                              {/* Mini visual weight bar */}
+                              <div className="hidden flex-col items-center sm:flex">
+                                <div className="h-[3px] w-12 overflow-hidden rounded-full bg-[#26292e]">
+                                  <div
+                                    className="h-full rounded-full"
+                                    style={{
+                                      width: `${Math.min(100, Math.max(8, pos.weight_pct))}%`,
+                                      backgroundColor: rowColor,
+                                    }}
+                                  />
+                                </div>
+                                <span className="mt-1 text-[10px] text-[#6c737a] tabular-nums">
+                                  {pos.weight_pct.toFixed(1)}%
+                                </span>
+                              </div>
+
+                              <div className="shrink-0 text-right tabular-nums">
+                                <div className="text-[13px] font-semibold text-white">
+                                  {formatCurrency(pos.current_price, currency)}
+                                </div>
+                                <div
+                                  className="mt-0.5 text-[12px] font-semibold"
+                                  style={{ color: rowColor }}
+                                >
+                                  {formatPct(pct)}
+                                </div>
+                              </div>
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
+
+                    {/* Clean Account Summary Footer inside Robinhood Sidebar */}
+                    {summary && (
+                      <div className="space-y-2.5 border-t border-[#26292e] bg-[#0c0e10] px-5 py-4 text-[12px] tabular-nums">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8c939a]">Plusvalía abierta</span>
+                          <span
+                            className="font-semibold"
+                            style={{
+                              color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000',
+                            }}
+                          >
+                            {formatSignedCurrency(summary.unrealized_pnl, currency)} (
+                            {formatPct(summary.unrealized_pct)})
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8c939a]">Retorno acumulado</span>
+                          <span
+                            className="font-semibold"
+                            style={{
+                              color: summary.total_return >= 0 ? '#00C805' : '#FF5000',
+                            }}
+                          >
+                            {formatSignedCurrency(summary.total_return, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8c939a]">Efectivo disponible</span>
+                          <span className="font-semibold text-white">
+                            {formatCurrency(summary.cash_balance, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </aside>
+              </div>
+            )}
+
+            {tab === 'positions' && (
+              <PositionsTable
+                positions={positions}
+                currency={currency}
+                onSelectSymbol={handleSelectSymbol}
+              />
+            )}
+
+            {tab === 'transactions' && (
+              <TransactionsPanel
+                transactions={transactions}
+                onOpenNew={() => {
+                  setEditingTx(null)
+                  setTxModalOpen(true)
+                }}
+                onOpenImport={() => setImportModalOpen(true)}
+                onEdit={(tx) => {
+                  setEditingTx(tx)
+                  setTxModalOpen(true)
+                }}
+                onDelete={handleDeleteTx}
+                onRequestClearPortfolio={() => setClearModalOpen(true)}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {txModalOpen && (
+        <TransactionModal
+          initial={editingTx}
+          presetSymbol={presetBuy?.symbol}
+          presetPrice={presetBuy?.price}
+          onClose={() => {
+            setTxModalOpen(false)
+            setEditingTx(null)
+            setPresetBuy(null)
+          }}
+          onSaved={async () => {
+            await Promise.all([loadCore(), loadPerformance()])
+          }}
+        />
+      )}
+
+      {importModalOpen && (
+        <ImportModal
+          hasExistingTransactions={transactions.length > 0}
+          onClose={() => setImportModalOpen(false)}
+          onImported={async () => {
+            await Promise.all([loadCore(), loadPerformance()])
+          }}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          hasTransactions={transactions.length > 0}
+          onClose={() => setSettingsOpen(false)}
+          onUpdated={async () => {
+            await Promise.all([loadCore(), loadPerformance()])
+          }}
+          onRequestClearPortfolio={() => setClearModalOpen(true)}
+        />
+      )}
+
+      {clearModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-lg border border-[#26292e] bg-[#121417] p-6">
+            <h2 className="text-lg font-bold text-white">¿Borrar toda la cartera?</h2>
+            <p className="mt-1 text-xs text-[#8c939a]">Esta acción no se puede deshacer.</p>
+            <p className="mt-4 text-sm text-[#d4d8dd]">
+              Se eliminarán las <strong>{transactions.length}</strong>{' '}
+              {transactions.length === 1 ? 'operación registrada' : 'operaciones registradas'} y tu
+              cartera quedará limpia para empezar de cero.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClearModalOpen(false)}
+                disabled={clearingPortfolio}
+                className="rounded-full border border-[#26292e] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#1a1d21]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleClearPortfolio}
+                disabled={clearingPortfolio}
+                className="rounded-full bg-[#FF5000] px-5 py-2 text-xs font-bold text-black transition hover:opacity-90 disabled:opacity-50"
+              >
+                {clearingPortfolio ? 'Borrando...' : 'Sí, borrar cartera'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedAsset && (
+        <AssetDetailModal
+          symbol={selectedAsset.symbol}
+          initialName={selectedAsset.name}
+          position={selectedPositionObj}
+          currency={currency}
+          benchmark={selectedBenchmarks[0] ?? '^GSPC'}
+          onCompareSymbol={handleAddCustomBenchmark}
+          onBuySymbol={(sym, price) => {
+            setSelectedAsset(null)
+            setEditingTx(null)
+            setPresetBuy({ symbol: sym, price })
+            setTxModalOpen(true)
+          }}
+          onClose={() => setSelectedAsset(null)}
+        />
+      )}
+      {/* Mobile Robinhood Bottom Tab Bar */}
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#1e2125] bg-black/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        <div className="mx-auto grid h-16 max-w-md grid-cols-4 items-center">
+          <button
+            type="button"
+            onClick={() => setTab('overview')}
+            style={tab === 'overview' ? { color: accentColor } : undefined}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+              tab === 'overview' ? '' : 'text-[#8c939a]'
+            }`}
+          >
+            <TrendingUp className="h-5 w-5" />
+            <span>Inversión</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('positions')}
+            style={tab === 'positions' ? { color: accentColor } : undefined}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+              tab === 'positions' ? '' : 'text-[#8c939a]'
+            }`}
+          >
+            <BarChart2 className="h-5 w-5" />
+            <span>Posiciones</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('transactions')}
+            style={tab === 'transactions' ? { color: accentColor } : undefined}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+              tab === 'transactions' ? '' : 'text-[#8c939a]'
+            }`}
+          >
+            <Clock className="h-5 w-5" />
+            <span>Historial</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingTx(null)
+              setPresetBuy(null)
+              setTxModalOpen(true)
+            }}
+            className="flex flex-col items-center justify-center gap-1 text-[11px] font-bold"
+            style={{ color: accentColor }}
+          >
+            <span
+              className="flex h-7 w-7 items-center justify-center rounded-full text-black"
+              style={{ backgroundColor: accentColor }}
+            >
+              <Plus className="h-4 w-4 stroke-[2.8]" />
+            </span>
+            <span>Operar</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+  )
+}
