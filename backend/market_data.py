@@ -1,7 +1,8 @@
-"""Market data provider using Yahoo Finance (keyless) and optional Finnhub real-time quotes."""
+"""Fast, concurrent market data provider using Yahoo Finance v8 API + optional Finnhub quotes."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import math
 import threading
 import time
@@ -21,17 +22,183 @@ _SPLITS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _PROXY_CACHE: dict[str, str | None] = {}
 _FX_CACHE: dict[str, tuple[float, float]] = {}
 
-QUOTE_TTL_SEC = 15.0
-META_TTL_SEC = 3600.0 * 6
-SPLITS_TTL_SEC = 3600.0 * 6
+QUOTE_TTL_SEC = 45.0
+META_TTL_SEC = 3600.0 * 24
+SPLITS_TTL_SEC = 3600.0 * 12
 FX_TTL_SEC = 300.0
+
+_YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+_HTTP_CLIENT = httpx.Client(
+    headers=_YAHOO_HEADERS,
+    timeout=6.0,
+    limits=httpx.Limits(max_connections=24, max_keepalive_connections=16),
+)
 
 # Known OTC ADR -> same-issuer USD ordinary share proxy when Yahoo resets ADR history after a split
 KNOWN_HISTORY_PROXIES: dict[str, str] = {
     "HESAY": "HESAF",
 }
 
-_YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0"}
+# Verified recent splits fallback in case Yahoo temporarily omits OTC ADR split events
+KNOWN_SPLITS: dict[str, list[dict[str, Any]]] = {
+    "HESAY": [{"date": "2026-12-14", "ratio": 5.0, "label": "5:1"}],
+    "BKNG": [{"date": "2026-04-06", "ratio": 25.0, "label": "25:1"}],
+}
+
+# Built-in fast profile catalog: (name, country, sector, domain, quote_type)
+# Guarantees instant 0ms country + name resolution even when cloud IPs are rate-limited on Yahoo quoteSummary.
+KNOWN_PROFILES: dict[str, tuple[str, str, str, str, str]] = {
+    # International ADRs & Foreign Equities
+    "HESAY": ("Hermes International SA", "France", "Consumer Cyclical", "hermes.com", "EQUITY"),
+    "LVMUY": ("LVMH Moet Hennessy", "France", "Consumer Cyclical", "lvmh.com", "EQUITY"),
+    "TTE": ("TotalEnergies SE", "France", "Energy", "totalenergies.com", "EQUITY"),
+    "SNY": ("Sanofi", "France", "Healthcare", "sanofi.com", "EQUITY"),
+    "RACE": ("Ferrari N.V.", "Italy", "Consumer Cyclical", "ferrari.com", "EQUITY"),
+    "NTDOY": ("Nintendo Co., Ltd.", "Japan", "Communication Services", "nintendo.com", "EQUITY"),
+    "SONY": ("Sony Group Corporation", "Japan", "Technology", "sony.com", "EQUITY"),
+    "TM": ("Toyota Motor Corporation", "Japan", "Consumer Cyclical", "toyota.com", "EQUITY"),
+    "MUFG": ("Mitsubishi UFJ Financial", "Japan", "Financial Services", "mufg.jp", "EQUITY"),
+    "NU": ("Nu Holdings Ltd.", "Brazil", "Financial Services", "nubank.com.br", "EQUITY"),
+    "PBR": ("Petrobras", "Brazil", "Energy", "petrobras.com.br", "EQUITY"),
+    "VALE": ("Vale S.A.", "Brazil", "Basic Materials", "vale.com", "EQUITY"),
+    "ITUB": ("Itau Unibanco", "Brazil", "Financial Services", "itau.com.br", "EQUITY"),
+    "MELI": ("MercadoLibre, Inc.", "Uruguay", "Consumer Cyclical", "mercadolibre.com", "EQUITY"),
+    "GLOB": ("Globant S.A.", "Argentina", "Technology", "globant.com", "EQUITY"),
+    "YPF": ("YPF Sociedad Anonima", "Argentina", "Energy", "ypf.com", "EQUITY"),
+    "TSM": ("Taiwan Semiconductor (TSMC)", "Taiwan", "Technology", "tsmc.com", "EQUITY"),
+    "ASML": ("ASML Holding N.V.", "Netherlands", "Technology", "asml.com", "EQUITY"),
+    "ADYEY": ("Adyen N.V.", "Netherlands", "Technology", "adyen.com", "EQUITY"),
+    "NVO": ("Novo Nordisk A/S", "Denmark", "Healthcare", "novonordisk.com", "EQUITY"),
+    "SAP": ("SAP SE", "Germany", "Technology", "sap.com", "EQUITY"),
+    "SIEGY": ("Siemens AG", "Germany", "Industrials", "siemens.com", "EQUITY"),
+    "SHOP": ("Shopify Inc.", "Canada", "Technology", "shopify.com", "EQUITY"),
+    "CNQ": ("Canadian Natural Resources", "Canada", "Energy", "cnrl.com", "EQUITY"),
+    "RY": ("Royal Bank of Canada", "Canada", "Financial Services", "rbc.com", "EQUITY"),
+    "CSU.TO": ("Constellation Software", "Canada", "Technology", "csisoftware.com", "EQUITY"),
+    "SPOT": ("Spotify Technology S.A.", "Sweden", "Communication Services", "spotify.com", "EQUITY"),
+    "BABA": ("Alibaba Group Holding", "China", "Consumer Cyclical", "alibaba.com", "EQUITY"),
+    "PDD": ("PDD Holdings Inc.", "China", "Consumer Cyclical", "pddholdings.com", "EQUITY"),
+    "JD": ("JD.com, Inc.", "China", "Consumer Cyclical", "jd.com", "EQUITY"),
+    "BIDU": ("Baidu, Inc.", "China", "Communication Services", "baidu.com", "EQUITY"),
+    "BYDDY": ("BYD Company Limited", "China", "Consumer Cyclical", "byd.com", "EQUITY"),
+    "TCEHY": ("Tencent Holdings Ltd.", "China", "Communication Services", "tencent.com", "EQUITY"),
+    "AZN": ("AstraZeneca PLC", "United Kingdom", "Healthcare", "astrazeneca.com", "EQUITY"),
+    "SHEL": ("Shell plc", "United Kingdom", "Energy", "shell.com", "EQUITY"),
+    "HSBC": ("HSBC Holdings plc", "United Kingdom", "Financial Services", "hsbc.com", "EQUITY"),
+    "ARM": ("Arm Holdings plc", "United Kingdom", "Technology", "arm.com", "EQUITY"),
+    "UL": ("Unilever PLC", "United Kingdom", "Consumer Defensive", "unilever.com", "EQUITY"),
+    "NSRGY": ("Nestle S.A.", "Switzerland", "Consumer Defensive", "nestle.com", "EQUITY"),
+    "NVS": ("Novartis AG", "Switzerland", "Healthcare", "novartis.com", "EQUITY"),
+    "UBS": ("UBS Group AG", "Switzerland", "Financial Services", "ubs.com", "EQUITY"),
+    "SE": ("Sea Limited", "Singapore", "Communication Services", "sea.com", "EQUITY"),
+    "GRAB": ("Grab Holdings Limited", "Singapore", "Technology", "grab.com", "EQUITY"),
+    "ACN": ("Accenture plc", "Ireland", "Technology", "accenture.com", "EQUITY"),
+    "LIN": ("Linde plc", "Ireland", "Basic Materials", "linde.com", "EQUITY"),
+    "ETN": ("Eaton Corporation plc", "Ireland", "Industrials", "eaton.com", "EQUITY"),
+    "AMX": ("America Movil", "Mexico", "Communication Services", "americamovil.com", "EQUITY"),
+    "FMX": ("FEMSA", "Mexico", "Consumer Defensive", "femsa.com", "EQUITY"),
+    "CX": ("CEMEX", "Mexico", "Basic Materials", "cemex.com", "EQUITY"),
+    "BHP": ("BHP Group Limited", "Australia", "Basic Materials", "bhp.com", "EQUITY"),
+    "INFY": ("Infosys Limited", "India", "Technology", "infosys.com", "EQUITY"),
+    "HDB": ("HDFC Bank Limited", "India", "Financial Services", "hdfcbank.com", "EQUITY"),
+    "SAN": ("Banco Santander", "Spain", "Financial Services", "santander.com", "EQUITY"),
+    "BBVA": ("Banco Bilbao Vizcaya", "Spain", "Financial Services", "bbva.com", "EQUITY"),
+    # Major US Equities & User Portfolio Stocks
+    "AAPL": ("Apple Inc.", "United States", "Technology", "apple.com", "EQUITY"),
+    "MSFT": ("Microsoft Corporation", "United States", "Technology", "microsoft.com", "EQUITY"),
+    "NVDA": ("NVIDIA Corporation", "United States", "Technology", "nvidia.com", "EQUITY"),
+    "AMZN": ("Amazon.com, Inc.", "United States", "Consumer Cyclical", "amazon.com", "EQUITY"),
+    "GOOGL": ("Alphabet Inc.", "United States", "Communication Services", "abc.xyz", "EQUITY"),
+    "GOOG": ("Alphabet Inc.", "United States", "Communication Services", "abc.xyz", "EQUITY"),
+    "META": ("Meta Platforms, Inc.", "United States", "Communication Services", "meta.com", "EQUITY"),
+    "TSLA": ("Tesla, Inc.", "United States", "Consumer Cyclical", "tesla.com", "EQUITY"),
+    "NFLX": ("Netflix, Inc.", "United States", "Communication Services", "netflix.com", "EQUITY"),
+    "AVGO": ("Broadcom Inc.", "United States", "Technology", "broadcom.com", "EQUITY"),
+    "ORCL": ("Oracle Corporation", "United States", "Technology", "oracle.com", "EQUITY"),
+    "INTU": ("Intuit Inc.", "United States", "Technology", "intuit.com", "EQUITY"),
+    "AMD": ("Advanced Micro Devices", "United States", "Technology", "amd.com", "EQUITY"),
+    "CRM": ("Salesforce, Inc.", "United States", "Technology", "salesforce.com", "EQUITY"),
+    "ADBE": ("Adobe Inc.", "United States", "Technology", "adobe.com", "EQUITY"),
+    "PLTR": ("Palantir Technologies", "United States", "Technology", "palantir.com", "EQUITY"),
+    "DUOL": ("Duolingo, Inc.", "United States", "Technology", "duolingo.com", "EQUITY"),
+    "CSGP": ("CoStar Group, Inc.", "United States", "Real Estate", "costargroup.com", "EQUITY"),
+    "ASTS": ("AST SpaceMobile, Inc.", "United States", "Communication Services", "ast-science.com", "EQUITY"),
+    "SOFI": ("SoFi Technologies, Inc.", "United States", "Financial Services", "sofi.com", "EQUITY"),
+    "V": ("Visa Inc.", "United States", "Financial Services", "visa.com", "EQUITY"),
+    "MA": ("Mastercard Incorporated", "United States", "Financial Services", "mastercard.com", "EQUITY"),
+    "AXP": ("American Express Company", "United States", "Financial Services", "americanexpress.com", "EQUITY"),
+    "SPGI": ("S&P Global Inc.", "United States", "Financial Services", "spglobal.com", "EQUITY"),
+    "PGR": ("The Progressive Corporation", "United States", "Financial Services", "progressive.com", "EQUITY"),
+    "KKR": ("KKR & Co. Inc.", "United States", "Financial Services", "kkr.com", "EQUITY"),
+    "JPM": ("JPMorgan Chase & Co.", "United States", "Financial Services", "jpmorganchase.com", "EQUITY"),
+    "BRK-B": ("Berkshire Hathaway Inc.", "United States", "Financial Services", "berkshirehathaway.com", "EQUITY"),
+    "HOOD": ("Robinhood Markets, Inc.", "United States", "Financial Services", "robinhood.com", "EQUITY"),
+    "UNH": ("UnitedHealth Group Inc.", "United States", "Healthcare", "unitedhealthgroup.com", "EQUITY"),
+    "LLY": ("Eli Lilly and Company", "United States", "Healthcare", "lilly.com", "EQUITY"),
+    "JNJ": ("Johnson & Johnson", "United States", "Healthcare", "jnj.com", "EQUITY"),
+    "BKNG": ("Booking Holdings Inc.", "United States", "Consumer Cyclical", "bookingholdings.com", "EQUITY"),
+    "MCD": ("McDonald's Corporation", "United States", "Consumer Cyclical", "mcdonalds.com", "EQUITY"),
+    "DHI": ("D.R. Horton, Inc.", "United States", "Consumer Cyclical", "drhorton.com", "EQUITY"),
+    "LEN": ("Lennar Corporation", "United States", "Consumer Cyclical", "lennar.com", "EQUITY"),
+    "COST": ("Costco Wholesale Corp.", "United States", "Consumer Defensive", "costco.com", "EQUITY"),
+    "WMT": ("Walmart Inc.", "United States", "Consumer Defensive", "walmart.com", "EQUITY"),
+    "KO": ("The Coca-Cola Company", "United States", "Consumer Defensive", "coca-colacompany.com", "EQUITY"),
+    "CALM": ("Cal-Maine Foods, Inc.", "United States", "Consumer Defensive", "calmainefoods.com", "EQUITY"),
+    "VITL": ("Vital Farms, Inc.", "United States", "Consumer Defensive", "vitalfarms.com", "EQUITY"),
+    "WM": ("Waste Management, Inc.", "United States", "Industrials", "wm.com", "EQUITY"),
+    "XOM": ("Exxon Mobil Corporation", "United States", "Energy", "exxonmobil.com", "EQUITY"),
+    # Major US ETFs
+    "VOO": ("Vanguard S&P 500 ETF", "United States", "ETF", "vanguard.com", "ETF"),
+    "VTI": ("Vanguard Total Stock Market ETF", "United States", "ETF", "vanguard.com", "ETF"),
+    "VGT": ("Vanguard Information Tech ETF", "United States", "ETF", "vanguard.com", "ETF"),
+    "SPY": ("SPDR S&P 500 ETF Trust", "United States", "ETF", "ssga.com", "ETF"),
+    "QQQ": ("Invesco QQQ Trust", "United States", "ETF", "invesco.com", "ETF"),
+    "QQQM": ("Invesco NASDAQ 100 ETF", "United States", "ETF", "invesco.com", "ETF"),
+    "SCHG": ("Schwab U.S. Large-Cap Growth ETF", "United States", "ETF", "schwab.com", "ETF"),
+    "SCHD": ("Schwab U.S. Dividend Equity ETF", "United States", "ETF", "schwab.com", "ETF"),
+    "SMH": ("VanEck Semiconductor ETF", "United States", "ETF", "vaneck.com", "ETF"),
+    "ITB": ("iShares U.S. Home Construction ETF", "United States", "ETF", "ishares.com", "ETF"),
+    "IVV": ("iShares Core S&P 500 ETF", "United States", "ETF", "ishares.com", "ETF"),
+    "SOXX": ("iShares Semiconductor ETF", "United States", "ETF", "ishares.com", "ETF"),
+    "ARKK": ("ARK Innovation ETF", "United States", "ETF", "ark-invest.com", "ETF"),
+}
+
+_SUFFIX_TO_COUNTRY: dict[str, str] = {
+    ".PA": "France",
+    ".MI": "Italy",
+    ".T": "Japan",
+    ".MX": "Mexico",
+    ".TO": "Canada",
+    ".V": "Canada",
+    ".L": "United Kingdom",
+    ".DE": "Germany",
+    ".F": "Germany",
+    ".SW": "Switzerland",
+    ".SA": "Brazil",
+    ".HK": "Hong Kong",
+    ".SS": "China",
+    ".SZ": "China",
+    ".AS": "Netherlands",
+    ".MC": "Spain",
+    ".AX": "Australia",
+    ".NS": "India",
+    ".BO": "India",
+    ".KS": "South Korea",
+    ".TW": "Taiwan",
+    ".ST": "Sweden",
+    ".CO": "Denmark",
+    ".OL": "Norway",
+    ".HE": "Finland",
+    ".BR": "Belgium",
+    ".VI": "Austria",
+    ".LS": "Portugal",
+    ".WA": "Poland",
+    ".BA": "Argentina",
+    ".SN": "Chile",
+    ".SI": "Singapore",
+}
+
+_US_EXCHANGES = {"NMS", "NYQ", "NGM", "NCM", "PCX", "BTS", "ASE", "BATS", "NASDAQ", "NYSE"}
 
 
 def _history_ttl(timeframe: str) -> float:
@@ -61,42 +228,86 @@ def _extract_domain(url: Any) -> str:
         return ""
 
 
-def _get_metadata(symbol: str) -> dict[str, str]:
+def _infer_country_from_exchange(symbol: str, exchange: str, currency: str, quote_type: str) -> str:
+    sym = symbol.upper().strip()
+    if sym in KNOWN_PROFILES:
+        return KNOWN_PROFILES[sym][1]
+    for suffix, country in _SUFFIX_TO_COUNTRY.items():
+        if sym.endswith(suffix):
+            return country
+    exch = (exchange or "").upper().strip()
+    cur = (currency or "USD").upper().strip()
+    # Standard US-listed equities/ETFs (avoid misclassifying 5-letter OTC ADRs ending in Y/F)
+    is_otc_adr = exch in {"PNK", "OQX", "OTC", "OEM"} or (
+        len(sym) == 5 and sym.isalpha() and sym.endswith(("Y", "F"))
+    )
+    if exch in _US_EXCHANGES and cur == "USD" and not is_otc_adr:
+        return "United States"
+    if quote_type == "ETF" and cur == "USD":
+        return "United States"
+    return ""
+
+
+def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[str, str]:
     now = time.time()
     with _CACHE_LOCK:
         cached = _META_CACHE.get(symbol)
         if cached and now - cached[0] < META_TTL_SEC:
             return cached[1]
 
-    meta = {
-        "name": symbol,
-        "sector": "Otros",
-        "currency": "USD",
-        "market_state": "REGULAR",
-        "country": "",
-        "website_domain": "",
-        "quote_type": "EQUITY",
-    }
-    try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info or {}
-        quote_type = str(info.get("quoteType") or "EQUITY").upper()
-        currency = str(info.get("currency") or "USD")
-        country = str(info.get("country") or "").strip()
-        if not country and quote_type == "ETF" and currency == "USD":
-            country = "United States"
-        meta["name"] = info.get("shortName") or info.get("longName") or symbol
-        meta["sector"] = info.get("sector") or quote_type or "Otros"
-        meta["currency"] = currency
-        meta["market_state"] = info.get("marketState") or "REGULAR"
-        meta["country"] = country
-        meta["website_domain"] = _extract_domain(info.get("website"))
-        meta["quote_type"] = quote_type
-    except Exception:
-        pass
+    v8 = v8_meta or {}
+    known = KNOWN_PROFILES.get(symbol)
+    if known:
+        meta = {
+            "name": v8.get("shortName") or v8.get("longName") or known[0],
+            "country": known[1],
+            "sector": known[2],
+            "website_domain": known[3],
+            "quote_type": str(v8.get("instrumentType") or known[4]).upper(),
+            "currency": str(v8.get("currency") or "USD"),
+            "market_state": "REGULAR",
+        }
+        with _CACHE_LOCK:
+            _META_CACHE[symbol] = (now, meta)
+        return meta
 
+    quote_type = str(v8.get("instrumentType") or "EQUITY").upper()
+    currency = str(v8.get("currency") or "USD")
+    exchange = str(v8.get("exchangeName") or "")
+    name = str(v8.get("shortName") or v8.get("longName") or symbol)
+    country = _infer_country_from_exchange(symbol, exchange, currency, quote_type)
+    sector = quote_type if quote_type == "ETF" else "Otros"
+    domain = ""
+
+    # Only call yf.Ticker.info when we still lack country or real company name (keeps Render fast!)
+    if not country or name == symbol:
+        try:
+            info = yf.Ticker(symbol).info or {}
+            if info:
+                quote_type = str(info.get("quoteType") or quote_type).upper()
+                currency = str(info.get("currency") or currency)
+                name = info.get("shortName") or info.get("longName") or name
+                sector = info.get("sector") or quote_type or sector
+                country = str(info.get("country") or country).strip()
+                domain = _extract_domain(info.get("website"))
+                if not country:
+                    country = _infer_country_from_exchange(symbol, exchange, currency, quote_type)
+        except Exception:
+            pass
+
+    meta = {
+        "name": name,
+        "sector": sector,
+        "currency": currency,
+        "market_state": "REGULAR",
+        "country": country,
+        "website_domain": domain,
+        "quote_type": quote_type,
+    }
     with _CACHE_LOCK:
-        _META_CACHE[symbol] = (now, meta)
+        # Only cache long-term if we resolved a real country or name; otherwise retry soon
+        ttl_offset = 0.0 if (country or name != symbol) else (META_TTL_SEC - 120.0)
+        _META_CACHE[symbol] = (now - ttl_offset, meta)
     return meta
 
 
@@ -104,10 +315,10 @@ def _fetch_finnhub_quote(symbol: str, api_key: str) -> dict[str, Any] | None:
     if not api_key or symbol.startswith("^") or "=" in symbol or "-" in symbol:
         return None
     try:
-        resp = httpx.get(
+        resp = _HTTP_CLIENT.get(
             "https://finnhub.io/api/v1/quote",
             params={"symbol": symbol, "token": api_key},
-            timeout=5.0,
+            timeout=4.0,
         )
         if resp.status_code != 200:
             return None
@@ -126,8 +337,64 @@ def _fetch_finnhub_quote(symbol: str, api_key: str) -> dict[str, Any] | None:
         return None
 
 
+def _fetch_single_quote_v8(sym: str, finnhub_api_key: str = "") -> dict[str, Any] | None:
+    """Fast single-request quote + metadata via Yahoo v8 chart API (cloud-IP friendly)."""
+    v8_meta: dict[str, Any] = {}
+    price: float | None = None
+    prev_close: float | None = None
+    source = "yahoo"
+
+    if finnhub_api_key:
+        fh = _fetch_finnhub_quote(sym, finnhub_api_key)
+        if fh:
+            price = fh["price"]
+            prev_close = fh["previous_close"]
+            source = "finnhub"
+
+    if price is None:
+        try:
+            resp = _HTTP_CLIENT.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+                params={"range": "1d", "interval": "1d"},
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                res = (resp.json().get("chart", {}).get("result") or [None])[0]
+                if res:
+                    v8_meta = res.get("meta") or {}
+                    price = _clean_float(v8_meta.get("regularMarketPrice"))
+                    prev_close = _clean_float(
+                        v8_meta.get("previousClose") or v8_meta.get("chartPreviousClose")
+                    )
+                    if price is None:
+                        closes = (res.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
+                        valid = [_clean_float(c) for c in closes if _clean_float(c) is not None]
+                        if valid:
+                            price = valid[-1]
+        except Exception:
+            pass
+
+    if price is None:
+        return None
+
+    meta = _build_metadata(sym, v8_meta=v8_meta)
+    return {
+        "price": price,
+        "previous_close": prev_close if (prev_close and prev_close > 0) else price,
+        "name": meta["name"],
+        "sector": meta["sector"],
+        "currency": meta["currency"],
+        "market_state": meta["market_state"],
+        "country": meta["country"],
+        "website_domain": meta["website_domain"],
+        "quote_type": meta["quote_type"],
+        "source": source,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[str, Any]]:
-    """Fetch current/latest market quotes for a list of ticker symbols."""
+    """Fetch current/latest market quotes concurrently for a list of ticker symbols."""
     clean_symbols = sorted({s.upper().strip() for s in symbols if s and s != "CASH"})
     if not clean_symbols:
         return {}
@@ -145,65 +412,28 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                 missing.append(sym)
 
     still_missing: list[str] = []
-    metas: dict[str, dict[str, str]] = {}
 
-    for sym in missing:
-        meta = _get_metadata(sym)
-        metas[sym] = meta
-        quote_data: dict[str, Any] | None = None
+    if missing:
+        workers = min(10, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_fetch_single_quote_v8, sym, finnhub_api_key): sym
+                for sym in missing
+            }
+            for fut, sym in futures.items():
+                try:
+                    q = fut.result()
+                except Exception:
+                    q = None
+                if q is not None:
+                    results[sym] = q
+                    with _CACHE_LOCK:
+                        _QUOTE_CACHE[sym] = (time.time(), q)
+                        _LAST_GOOD_QUOTE[sym] = q
+                else:
+                    still_missing.append(sym)
 
-        if finnhub_api_key:
-            fh = _fetch_finnhub_quote(sym, finnhub_api_key)
-            if fh:
-                quote_data = {
-                    **fh,
-                    "name": meta["name"],
-                    "sector": meta["sector"],
-                    "currency": meta["currency"],
-                    "market_state": meta["market_state"],
-                    "country": meta["country"],
-                    "website_domain": meta["website_domain"],
-                    "quote_type": meta["quote_type"],
-                }
-
-        if quote_data is None:
-            try:
-                ticker = yf.Ticker(sym)
-                fi = ticker.fast_info
-                price = _clean_float(getattr(fi, "last_price", None))
-                prev_close = _clean_float(getattr(fi, "previous_close", None))
-                if price is None:
-                    hist = ticker.history(period="5d", interval="1d", auto_adjust=True)
-                    if not hist.empty:
-                        price = _clean_float(hist["Close"].iloc[-1])
-                        if len(hist) > 1:
-                            prev_close = _clean_float(hist["Close"].iloc[-2])
-                if price is not None:
-                    quote_data = {
-                        "price": price,
-                        "previous_close": prev_close if prev_close else price,
-                        "name": meta["name"],
-                        "sector": meta["sector"],
-                        "currency": getattr(fi, "currency", None) or meta["currency"],
-                        "market_state": meta["market_state"],
-                        "country": meta["country"],
-                        "website_domain": meta["website_domain"],
-                        "quote_type": meta["quote_type"],
-                        "source": "yahoo",
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                    }
-            except Exception:
-                quote_data = None
-
-        if quote_data is not None:
-            results[sym] = quote_data
-            with _CACHE_LOCK:
-                _QUOTE_CACHE[sym] = (time.time(), quote_data)
-                _LAST_GOOD_QUOTE[sym] = quote_data
-        else:
-            still_missing.append(sym)
-
-    # Batch fallback via yf.download for any tickers whose fast_info failed transiently
+    # Batch fallback via yf.download for any tickers whose v8 quote failed transiently
     if still_missing:
         try:
             batch = yf.download(
@@ -227,7 +457,7 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                         price = _clean_float(closes.iloc[-1])
                         prev_close = _clean_float(closes.iloc[-2]) if len(closes) > 1 else price
                         if price is not None:
-                            meta = metas[sym]
+                            meta = _build_metadata(sym)
                             q = {
                                 "price": price,
                                 "previous_close": prev_close if prev_close else price,
@@ -255,7 +485,7 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
         if last_good is not None:
             results[sym] = {**last_good, "source": f"{last_good.get('source', 'yahoo')}-cached"}
         else:
-            meta = metas[sym]
+            meta = _build_metadata(sym)
             results[sym] = {
                 "price": None,
                 "previous_close": None,
@@ -296,11 +526,10 @@ def _timeframe_params(timeframe: str) -> tuple[str, str]:
 def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: bool, tf: str) -> list[dict[str, Any]]:
     """Direct Yahoo v8 chart API fetch (useful fallback when yf.download misses a symbol)."""
     try:
-        resp = httpx.get(
+        resp = _HTTP_CLIENT.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
             params={"range": period, "interval": interval},
-            headers=_YAHOO_HEADERS,
-            timeout=8.0,
+            timeout=6.0,
         )
         if resp.status_code != 200:
             return []
@@ -344,7 +573,6 @@ def _find_history_proxy(sym: str) -> str | None:
             return _PROXY_CACHE[sym]
 
     proxy: str | None = None
-    # OTC ADRs typically end in 'Y'; paired ordinary USD shares end in 'F'
     if len(sym) == 5 and sym.endswith("Y") and sym.isalpha():
         candidate = f"{sym[:-1]}F"
         pts = _fetch_yahoo_v8_chart(candidate, "1mo", "1d", False, "1M")
@@ -389,8 +617,46 @@ def _fetch_scaled_proxy_history(
     return proxy_pts
 
 
+def _fetch_single_splits(sym: str) -> tuple[bool, list[dict[str, Any]]]:
+    events_by_date: dict[str, dict[str, Any]] = {
+        ev["date"]: dict(ev) for ev in KNOWN_SPLITS.get(sym, [])
+    }
+    fetched_ok = False
+    try:
+        resp = _HTTP_CLIENT.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+            params={"range": "max", "interval": "1mo", "events": "splits"},
+            timeout=5.0,
+        )
+        if resp.status_code == 200:
+            fetched_ok = True
+            res = (resp.json().get("chart", {}).get("result") or [None])[0]
+            raw_splits = ((res or {}).get("events") or {}).get("splits") or {}
+            for s in raw_splits.values():
+                num = _clean_float(s.get("numerator"))
+                den = _clean_float(s.get("denominator"))
+                ts_epoch = s.get("date")
+                if not num or not den or den <= 0 or not ts_epoch:
+                    continue
+                ratio = num / den
+                if 0.85 < ratio < 1.2:
+                    continue
+                split_date = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+                label = str(s.get("splitRatio") or f"{num:g}:{den:g}")
+                events_by_date[split_date] = {
+                    "date": split_date,
+                    "ratio": round(ratio, 6),
+                    "label": label,
+                }
+    except Exception:
+        fetched_ok = False
+
+    events = sorted(events_by_date.values(), key=lambda e: e["date"])
+    return fetched_ok, events
+
+
 def get_splits(symbols: list[str]) -> dict[str, list[dict[str, Any]]]:
-    """Fetch stock split events (date, ratio, label) for a list of ticker symbols."""
+    """Fetch stock split events concurrently for a list of ticker symbols."""
     clean_symbols = sorted({s.upper().strip() for s in symbols if s and s != "CASH"})
     if not clean_symbols:
         return {}
@@ -407,58 +673,19 @@ def get_splits(symbols: list[str]) -> dict[str, list[dict[str, Any]]]:
             else:
                 missing.append(sym)
 
-    for sym in missing:
-        events: list[dict[str, Any]] = []
-        fetched_ok = False
-        try:
-            resp = httpx.get(
-                f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-                params={"range": "max", "interval": "1mo", "events": "splits"},
-                headers=_YAHOO_HEADERS,
-                timeout=8.0,
-            )
-            if resp.status_code == 200:
-                fetched_ok = True
-                res = (resp.json().get("chart", {}).get("result") or [None])[0]
-                raw_splits = ((res or {}).get("events") or {}).get("splits") or {}
-                for s in raw_splits.values():
-                    num = _clean_float(s.get("numerator"))
-                    den = _clean_float(s.get("denominator"))
-                    ts_epoch = s.get("date")
-                    if not num or not den or den <= 0 or not ts_epoch:
-                        continue
-                    ratio = num / den
-                    # Ignore trivial non-split spin-off tax-basis factors (<15%)
-                    if 0.85 < ratio < 1.2:
-                        continue
-                    split_date = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
-                    label = str(s.get("splitRatio") or f"{num:g}:{den:g}")
-                    events.append({"date": split_date, "ratio": round(ratio, 6), "label": label})
-        except Exception:
-            fetched_ok = False
-
-        if not fetched_ok:
-            try:
-                series = yf.Ticker(sym).splits
-                if series is not None and not series.empty:
-                    fetched_ok = True
-                    for idx, val in series.items():
-                        ratio = _clean_float(val)
-                        if not ratio or (0.85 < ratio < 1.2):
-                            continue
-                        dt = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else idx
-                        split_date = dt.strftime("%Y-%m-%d")
-                        label = f"{ratio:g}:1" if ratio >= 1 else f"1:{(1 / ratio):g}"
-                        events.append({"date": split_date, "ratio": round(ratio, 6), "label": label})
-            except Exception:
-                pass
-
-        events.sort(key=lambda e: e["date"])
-        results[sym] = events
-        with _CACHE_LOCK:
-            # Cache failures briefly (60s) so transient network issues recover quickly
-            cache_ts = time.time() if fetched_ok else (time.time() - SPLITS_TTL_SEC + 60.0)
-            _SPLITS_CACHE[sym] = (cache_ts, events)
+    if missing:
+        workers = min(10, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_fetch_single_splits, sym): sym for sym in missing}
+            for fut, sym in futures.items():
+                try:
+                    fetched_ok, events = fut.result()
+                except Exception:
+                    fetched_ok, events = False, []
+                results[sym] = events
+                with _CACHE_LOCK:
+                    cache_ts = time.time() if fetched_ok else (time.time() - SPLITS_TTL_SEC + 60.0)
+                    _SPLITS_CACHE[sym] = (cache_ts, events)
 
     return results
 
@@ -522,15 +749,11 @@ def get_histories(symbols: list[str], timeframe: str = "1Y") -> dict[str, list[d
             )
             if len(missing) == 1:
                 sym = missing[0]
-                # yf.download with single ticker may have flat or MultiIndex columns depending on version
                 if hasattr(data.columns, "levels") and sym in data.columns.get_level_values(0):
                     sub = data[sym]
                 else:
                     sub = data
-                pts = _df_to_points(sub, is_intraday, tf)
-                histories[sym] = pts
-                with _CACHE_LOCK:
-                    _HISTORY_CACHE[(sym, tf)] = (time.time(), pts)
+                histories[sym] = _df_to_points(sub, is_intraday, tf)
             else:
                 for sym in missing:
                     try:
@@ -539,27 +762,33 @@ def get_histories(symbols: list[str], timeframe: str = "1Y") -> dict[str, list[d
                     except Exception:
                         pts = []
                     histories[sym] = pts
-                    with _CACHE_LOCK:
-                        _HISTORY_CACHE[(sym, tf)] = (time.time(), pts)
         except Exception:
             for sym in missing:
                 histories[sym] = []
 
-        # Backfill any symbol with missing/truncated history (e.g., OTC ADR right after a split)
+        # Backfill any symbol with missing/truncated history in parallel
         min_points = 2 if tf == "1D" else 5
-        for sym in missing:
+        sparse = [sym for sym in missing if len(histories.get(sym) or []) < min_points]
+
+        def _backfill_sym(sym: str) -> tuple[str, list[dict[str, Any]]]:
             pts = histories.get(sym) or []
-            if len(pts) < min_points:
-                v8_pts = _fetch_yahoo_v8_chart(sym, period, interval, is_intraday, tf)
-                if len(v8_pts) > len(pts):
-                    pts = v8_pts
+            v8_pts = _fetch_yahoo_v8_chart(sym, period, interval, is_intraday, tf)
+            if len(v8_pts) > len(pts):
+                pts = v8_pts
             if len(pts) < min_points:
                 proxy_pts = _fetch_scaled_proxy_history(sym, period, interval, is_intraday, tf, pts)
                 if len(proxy_pts) > len(pts):
                     pts = proxy_pts
-            histories[sym] = pts
-            with _CACHE_LOCK:
-                # Use shorter cache TTL if still sparse so recovery is fast
+            return sym, pts
+
+        if sparse:
+            with ThreadPoolExecutor(max_workers=min(6, len(sparse))) as pool:
+                for sym, pts in pool.map(_backfill_sym, sparse):
+                    histories[sym] = pts
+
+        with _CACHE_LOCK:
+            for sym in missing:
+                pts = histories.get(sym) or []
                 cache_ts = time.time() if len(pts) >= min_points else (time.time() - ttl + 60.0)
                 _HISTORY_CACHE[(sym, tf)] = (cache_ts, pts)
 
@@ -580,10 +809,16 @@ def get_fx_rate(target_currency: str) -> float:
 
     rate = 1.0
     try:
-        ticker = yf.Ticker(f"USD{cur}=X")
-        price = _clean_float(getattr(ticker.fast_info, "last_price", None))
-        if price and price > 0:
-            rate = price
+        resp = _HTTP_CLIENT.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/USD{cur}=X",
+            params={"range": "1d", "interval": "1d"},
+            timeout=4.0,
+        )
+        if resp.status_code == 200:
+            res = (resp.json().get("chart", {}).get("result") or [None])[0]
+            price = _clean_float(((res or {}).get("meta") or {}).get("regularMarketPrice"))
+            if price and price > 0:
+                rate = price
     except Exception:
         rate = 1.0
 
@@ -598,9 +833,35 @@ def search_tickers(query: str) -> list[dict[str, str]]:
     if not q:
         return []
     try:
+        resp = _HTTP_CLIENT.get(
+            "https://query1.finance.yahoo.com/v1/finance/search",
+            params={"q": q, "quotesCount": 10, "newsCount": 0},
+            timeout=5.0,
+        )
+        if resp.status_code == 200:
+            quotes = resp.json().get("quotes") or []
+            results: list[dict[str, str]] = []
+            for item in quotes:
+                sym = item.get("symbol")
+                if not sym:
+                    continue
+                results.append(
+                    {
+                        "symbol": str(sym),
+                        "name": str(item.get("shortname") or item.get("longname") or sym),
+                        "exchange": str(item.get("exchDisp") or item.get("exchange") or ""),
+                        "type": str(item.get("quoteType") or ""),
+                    }
+                )
+            if results:
+                return results
+    except Exception:
+        pass
+
+    try:
         search = yf.Search(q, max_results=10)
         quotes = getattr(search, "quotes", []) or []
-        results: list[dict[str, str]] = []
+        results = []
         for item in quotes:
             sym = item.get("symbol")
             if not sym:

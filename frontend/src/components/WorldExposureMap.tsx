@@ -161,14 +161,14 @@ export const WorldExposureMap: React.FC<Props> = ({
 
   const getCountryFill = (iso: string, isHighlighted: boolean): string => {
     const grp = groupByIso.get(iso)
-    if (!grp) return '#15181d'
-    if (isHighlighted) return '#00e606'
-    // Logarithmic green intensity so 2-5% countries (France, Italy, Japan, Uruguay) still pop clearly
+    if (!grp) return '#1d2229'
+    if (isHighlighted) return '#39ff14'
+    // Vibrant Robinhood green shades so every active country pops unmistakably
     const w = grp.weightPct
     if (w >= 45) return '#00C805'
-    if (w >= 15) return '#00a805'
-    if (w >= 5) return '#058c0a'
-    return '#0b6e10'
+    if (w >= 15) return '#00b305'
+    if (w >= 5) return '#07990d'
+    return '#14801a'
   }
 
   // Compute pin markers for all active countries
@@ -267,8 +267,8 @@ export const WorldExposureMap: React.FC<Props> = ({
                     key={iso}
                     d={d}
                     fill={getCountryFill(iso, isActive)}
-                    stroke={isActive && grp ? '#ffffff' : '#23272d'}
-                    strokeWidth={isActive && grp ? 1.1 : 0.55}
+                    stroke={isActive && grp ? '#ffffff' : grp ? '#00ff19' : '#2d333c'}
+                    strokeWidth={isActive && grp ? 1.2 : grp ? 0.7 : 0.55}
                     className={grp ? 'cursor-pointer transition-colors duration-150' : ''}
                     onMouseEnter={() => grp && setHoveredIso(iso)}
                     onMouseLeave={() => setHoveredIso(null)}
