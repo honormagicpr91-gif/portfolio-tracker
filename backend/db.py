@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -215,6 +216,16 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS company_profiles (
+                    symbol TEXT PRIMARY KEY,
+                    profile_json TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'ai',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
         else:
             conn.execute(
                 """
@@ -280,6 +291,16 @@ def init_db() -> None:
                     symbol TEXT NOT NULL,
                     name TEXT NOT NULL,
                     UNIQUE (user_id, symbol)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS company_profiles (
+                    symbol TEXT PRIMARY KEY,
+                    profile_json TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'ai',
+                    updated_at TEXT NOT NULL
                 )
                 """
             )
@@ -677,3 +698,56 @@ def add_benchmark(symbol: str, name: str, user_id: int = 1) -> dict[str, str]:
                 (user_id, clean_sym, clean_name),
             )
     return {"symbol": clean_sym, "name": clean_name}
+
+
+# ---------------------------------------------------------------------------
+# Company Business Profiles Cache (shared across users)
+# ---------------------------------------------------------------------------
+
+
+def get_cached_company_profile(symbol: str) -> dict[str, Any] | None:
+    clean_sym = symbol.upper().strip()
+    with get_conn() as conn:
+        row = _fetchone(
+            conn,
+            "SELECT symbol, profile_json, source, updated_at FROM company_profiles WHERE symbol = ?",
+            (clean_sym,),
+        )
+        if not row:
+            return None
+        try:
+            data = json.loads(row["profile_json"])
+            if isinstance(data, dict):
+                data["symbol"] = clean_sym
+                data["source"] = row["source"]
+                return data
+        except Exception:
+            return None
+    return None
+
+
+def save_cached_company_profile(symbol: str, profile: dict[str, Any], source: str = "ai") -> None:
+    clean_sym = symbol.upper().strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(profile, ensure_ascii=False)
+    with get_conn() as conn:
+        if is_postgres():
+            conn.execute(
+                """
+                INSERT INTO company_profiles (symbol, profile_json, source, updated_at)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (symbol) DO UPDATE SET
+                    profile_json = EXCLUDED.profile_json,
+                    source = EXCLUDED.source,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (clean_sym, payload, source, now_iso),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO company_profiles (symbol, profile_json, source, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (clean_sym, payload, source, now_iso),
+            )

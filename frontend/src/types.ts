@@ -110,6 +110,22 @@ export interface PerformanceResponse {
   benchmarks_requested: string[]
 }
 
+export interface CompanyProfile {
+  symbol: string
+  name: string
+  country: string
+  sector: string
+  quote_type: string
+  website_domain: string
+  tagline: string
+  business_model: string
+  summary: string
+  how_it_makes_money: Array<{ title: string; detail: string }>
+  moat: string
+  risks: string[]
+  source: 'curated' | 'ai' | 'fallback' | string
+}
+
 export interface AssetDetailResponse {
   symbol: string
   benchmark: string

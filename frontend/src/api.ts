@@ -3,6 +3,7 @@ import type {
   AuthStatusResponse,
   AuthUser,
   BenchmarkItem,
+  CompanyProfile,
   ImportPreviewResponse,
   PerformanceResponse,
   PortfolioResponse,
@@ -58,6 +59,8 @@ export const api = {
     request<AssetDetailResponse>(
       `/api/asset/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&benchmark=${encodeURIComponent(benchmark)}`,
     ),
+  getAssetProfile: (symbol: string) =>
+    request<CompanyProfile>(`/api/asset/${encodeURIComponent(symbol)}/profile`),
   getTransactions: () => request<Transaction[]>('/api/transactions'),
   createTransaction: (data: TransactionInput) =>
     request<Transaction>('/api/transactions', {

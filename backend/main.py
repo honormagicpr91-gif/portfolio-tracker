@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import company_profiles
 import db
 import importer
 import market_data
@@ -319,6 +320,21 @@ def get_asset_detail(
         "transactions": adjusted_txs,
         "splits_applied": applied_splits.get(clean_sym, []),
     }
+
+
+@app.get("/api/asset/{symbol}/profile")
+def get_asset_profile(
+    symbol: str,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    clean_sym = symbol.upper().strip()
+    settings = db.get_settings(user_id=user["id"])
+    quotes = market_data.get_quotes(
+        [clean_sym],
+        finnhub_api_key=settings.get("finnhub_api_key", ""),
+    )
+    quote_meta = quotes.get(clean_sym, {})
+    return company_profiles.get_or_generate_profile(clean_sym, quote_meta)
 
 
 @app.get("/api/transactions")

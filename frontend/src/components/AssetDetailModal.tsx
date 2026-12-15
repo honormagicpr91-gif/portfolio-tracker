@@ -8,9 +8,24 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { Plus, TrendingUp, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  BookOpen,
+  DollarSign,
+  ExternalLink,
+  Plus,
+  ShieldCheck,
+  TrendingUp,
+  X,
+} from 'lucide-react'
 import { api } from '../api'
-import type { AssetDetailResponse, Position, Timeframe, Transaction } from '../types'
+import type {
+  AssetDetailResponse,
+  CompanyProfile,
+  Position,
+  Timeframe,
+  Transaction,
+} from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
 import { CompanyLogo } from './CompanyLogo'
 
@@ -188,8 +203,11 @@ export const AssetDetailModal: React.FC<Props> = ({
   onBuySymbol,
   onClose,
 }) => {
+  const [modalTab, setModalTab] = useState<'chart' | 'business'>('chart')
   const [timeframe, setTimeframe] = useState<Timeframe>('1Y')
   const [detail, setDetail] = useState<AssetDetailResponse | null>(null)
+  const [profile, setProfile] = useState<CompanyProfile | null>(null)
+  const [loadingProfile, setLoadingProfile] = useState(true)
   const [loading, setLoading] = useState(true)
   const [showTradeDots, setShowTradeDots] = useState(true)
   const [showBenchmark, setShowBenchmark] = useState(true)
@@ -197,6 +215,26 @@ export const AssetDetailModal: React.FC<Props> = ({
   const [selectedTxId, setSelectedTxId] = useState<number | null>(null)
   const [comparing, setComparing] = useState(false)
   const [comparedDone, setComparedDone] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    setLoadingProfile(true)
+    setProfile(null)
+    api
+      .getAssetProfile(symbol)
+      .then((res) => {
+        if (active) setProfile(res)
+      })
+      .catch(() => {
+        if (active) setProfile(null)
+      })
+      .finally(() => {
+        if (active) setLoadingProfile(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [symbol])
 
   useEffect(() => {
     let active = true
@@ -606,6 +644,172 @@ export const AssetDetailModal: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Modal View Tabs: Gráfica y compras | Sobre el negocio */}
+        <div className="mt-4 flex items-center gap-6 border-b border-[#26292e]">
+          <button
+            type="button"
+            onClick={() => setModalTab('chart')}
+            style={
+              modalTab === 'chart'
+                ? { color: accentColor, borderBottomColor: accentColor }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-[13px] font-bold transition ${
+              modalTab === 'chart'
+                ? ''
+                : 'border-transparent text-[#8c939a] hover:text-white'
+            }`}
+          >
+            <TrendingUp className="h-4 w-4" />
+            <span>Gráfica y compras</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setModalTab('business')}
+            style={
+              modalTab === 'business'
+                ? { color: '#00C805', borderBottomColor: '#00C805' }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-[13px] font-bold transition ${
+              modalTab === 'business'
+                ? ''
+                : 'border-transparent text-[#8c939a] hover:text-white'
+            }`}
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>Sobre el negocio</span>
+          </button>
+        </div>
+
+        {modalTab === 'business' ? (
+          <div className="mt-5 space-y-5">
+            {loadingProfile ? (
+              <div className="rounded-md border border-[#26292e] bg-[#121417] p-8 text-center text-sm text-[#8c939a]">
+                Preparando ficha del negocio de {symbol}...
+              </div>
+            ) : !profile ? (
+              <div className="rounded-md border border-[#26292e] bg-[#121417] p-8 text-center text-sm text-[#8c939a]">
+                No se pudo cargar la descripción de {symbol}.
+              </div>
+            ) : (
+              <>
+                {/* Hero Business Summary Card */}
+                <div className="rounded-md border border-[#26292e] bg-[#121417] p-4 sm:p-5">
+                  <div className="text-[16px] font-bold leading-snug text-white sm:text-[18px]">
+                    {profile.tagline}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                    {profile.business_model && (
+                      <span className="rounded-full border border-[#00C805]/30 bg-[#00C805]/10 px-2.5 py-0.5 text-[#00C805]">
+                        {profile.business_model}
+                      </span>
+                    )}
+                    {profile.sector && (
+                      <span className="rounded-full border border-[#26292e] bg-black px-2.5 py-0.5 text-[#d4d8dd]">
+                        {profile.sector}
+                      </span>
+                    )}
+                    {profile.country && (
+                      <span className="rounded-full border border-[#26292e] bg-black px-2.5 py-0.5 text-[#9ba3ab]">
+                        {profile.country}
+                      </span>
+                    )}
+                    <span className="rounded-full border border-[#26292e] bg-black px-2.5 py-0.5 text-[#9ba3ab]">
+                      {profile.quote_type === 'ETF' ? 'Fondo ETF' : 'Acción individual'}
+                    </span>
+                  </div>
+
+                  <p className="mt-4 text-[13px] leading-relaxed text-[#d4d8dd] sm:text-sm">
+                    {profile.summary}
+                  </p>
+                </div>
+
+                {/* How It Makes Money */}
+                {profile.how_it_makes_money.length > 0 && (
+                  <div>
+                    <div className="flex items-center gap-2 text-[14px] font-bold text-white">
+                      <DollarSign className="h-4 w-4 text-[#00C805]" />
+                      <h3>¿Cómo gana dinero?</h3>
+                    </div>
+                    <div className="mt-3 space-y-2.5">
+                      {profile.how_it_makes_money.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-start gap-3 rounded-md border border-[#26292e] bg-[#121417] p-3.5"
+                        >
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#00C805]/15 text-xs font-bold text-[#00C805]">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-bold text-white">{item.title}</div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-[#9ba3ab]">
+                              {item.detail}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Moat + Risks Grid */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {profile.moat && (
+                    <div className="rounded-md border border-[#26292e] border-l-2 border-l-[#00C805] bg-[#121417] p-4">
+                      <div className="flex items-center gap-2 text-[13px] font-bold text-[#00C805]">
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>Por qué es fuerte (Ventaja competitiva)</span>
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed text-[#d4d8dd]">{profile.moat}</p>
+                    </div>
+                  )}
+
+                  {profile.risks.length > 0 && (
+                    <div className="rounded-md border border-[#26292e] border-l-2 border-l-[#FF5000] bg-[#121417] p-4">
+                      <div className="flex items-center gap-2 text-[13px] font-bold text-[#FF5000]">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span>Puntos a vigilar (Riesgos clave)</span>
+                      </div>
+                      <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#d4d8dd]">
+                        {profile.risks.map((risk, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF5000]" />
+                            <span>{risk}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {/* Footer with website + source badge */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1e2125] pt-3 text-[11px] text-[#6c737a]">
+                  <span>
+                    {profile.source === 'curated'
+                      ? 'Ficha editorial simplificada'
+                      : profile.source === 'ai'
+                        ? 'Ficha generada con IA · Guardada en tu base de datos'
+                        : 'Resumen básico · Agrega GEMINI_API_KEY en Render para fichas automáticas de cualquier acción'}
+                  </span>
+                  {profile.website_domain && (
+                    <a
+                      href={`https://${profile.website_domain}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#9ba3ab] transition hover:text-white"
+                    >
+                      <span>{profile.website_domain}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
         {/* Selected lot banner */}
         {selectedLot && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#00C805]/35 bg-[#00C805]/10 px-3 py-2 text-xs tabular-nums">
@@ -1049,6 +1253,8 @@ export const AssetDetailModal: React.FC<Props> = ({
               </table>
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
