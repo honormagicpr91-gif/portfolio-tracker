@@ -87,6 +87,7 @@ export default function App() {
   const [marketResults, setMarketResults] = useState<SearchResult[]>([])
   const [searchingMarket, setSearchingMarket] = useState(false)
   const searchBoxRef = useRef<HTMLDivElement | null>(null)
+  const mobileSearchRef = useRef<HTMLDivElement | null>(null)
   const [buyingPowerExpanded, setBuyingPowerExpanded] = useState(false)
   const [sidebarMetric, setSidebarMetric] = useState<'day' | 'total'>('day')
 
@@ -232,7 +233,10 @@ export default function App() {
   // Close global search dropdown on outside click
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      const insideDesktop = searchBoxRef.current?.contains(target)
+      const insideMobile = mobileSearchRef.current?.contains(target)
+      if (!insideDesktop && !insideMobile) {
         setSearchOpen(false)
       }
     }
@@ -361,24 +365,24 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div className="min-h-screen w-full overflow-x-hidden bg-black text-white">
       {/* Robinhood Minimalist Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-[#1e2125] bg-black/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-[1260px] items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6">
-          {/* Left: Brand mark + Robinhood-style inline search */}
-          <div className="flex flex-1 items-center gap-3 sm:gap-5">
+        <div className="mx-auto flex h-14 max-w-[1260px] items-center justify-between gap-2 px-4 sm:h-16 sm:gap-4 sm:px-6">
+          {/* Left: Brand mark + Desktop inline search */}
+          <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-5">
             <button
               type="button"
               onClick={() => setTab('overview')}
-              className="flex shrink-0 items-center gap-2 text-left transition hover:opacity-85"
+              className="flex min-w-0 shrink-0 items-center gap-2 text-left transition hover:opacity-85"
             >
               <RobinhoodFeatherIcon color={accentColor} />
-              <span className="hidden max-w-[140px] truncate text-[16px] font-bold tracking-tight text-white sm:inline">
+              <span className="max-w-[135px] truncate text-[15px] font-bold tracking-tight text-white sm:max-w-[170px] sm:text-[16px]">
                 {currentUser?.display_name || 'Portafolio'}
               </span>
             </button>
 
-            <div ref={searchBoxRef} className="relative max-w-md flex-1">
+            <div ref={searchBoxRef} className="relative hidden max-w-md flex-1 md:block">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6c737a]" />
               <input
                 type="text"
@@ -423,10 +427,9 @@ export default function App() {
                 </button>
               )}
 
-              {/* Robinhood Global Search Dropdown */}
+              {/* Robinhood Global Search Dropdown (Desktop) */}
               {searchOpen && searchQuery.trim().length > 0 && (
                 <div className="absolute left-0 right-0 top-10 z-50 max-h-[420px] overflow-y-auto rounded-md border border-[#3a3f47] bg-[#121417] shadow-2xl">
-                  {/* Owned matches */}
                   {matchingOwnedPositions.length > 0 && (
                     <div>
                       <div className="border-b border-[#1e2125] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
@@ -469,7 +472,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Global Market Results */}
                   <div>
                     <div className="flex items-center justify-between border-b border-[#1e2125] px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
                       <span>Mercado global</span>
@@ -634,9 +636,131 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {/* Dedicated Full-Width Mobile Search Bar (< md) */}
+        <div ref={mobileSearchRef} className="border-t border-[#16191d] px-4 py-2 md:hidden">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6c737a]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setSearchOpen(true)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setSearchOpen(false)
+                  return
+                }
+                if (e.key === 'Enter') {
+                  const q = searchQuery.trim()
+                  if (!q) return
+                  if (matchingOwnedPositions.length > 0) {
+                    handleSelectSymbol(matchingOwnedPositions[0].symbol, matchingOwnedPositions[0].name)
+                  } else if (marketResults.length > 0) {
+                    handleSelectSymbol(marketResults[0].symbol, marketResults[0].name)
+                  } else {
+                    handleSelectSymbol(q.toUpperCase())
+                  }
+                }
+              }}
+              placeholder="Buscar acción (ej. KKR, AAPL, NVDA)..."
+              className="h-9 w-full rounded-md border border-[#26292e] bg-[#121417] pl-9 pr-8 text-[15px] text-white placeholder-[#6c737a] focus:border-[#4b525a] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('')
+                  setMarketResults([])
+                  setSearchOpen(false)
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-[#8c939a]"
+                aria-label="Limpiar búsqueda"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+
+            {searchOpen && searchQuery.trim().length > 0 && (
+              <div className="absolute left-0 right-0 top-10 z-50 max-h-[60vh] overflow-y-auto rounded-md border border-[#3a3f47] bg-[#121417] shadow-2xl">
+                {matchingOwnedPositions.length > 0 && (
+                  <div>
+                    <div className="border-b border-[#1e2125] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                      En tu cartera
+                    </div>
+                    {matchingOwnedPositions.map((pos) => (
+                      <button
+                        key={pos.symbol}
+                        type="button"
+                        onClick={() => handleSelectSymbol(pos.symbol, pos.name)}
+                        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left active:bg-[#1a1d21]"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white">{pos.symbol}</div>
+                          <div className="truncate text-[11px] text-[#9ba3ab]">{pos.name}</div>
+                        </div>
+                        <span
+                          className="shrink-0 text-xs font-semibold tabular-nums"
+                          style={{ color: pos.day_change_pct >= 0 ? '#00C805' : '#FF5000' }}
+                        >
+                          {formatPct(pos.day_change_pct)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between border-b border-[#1e2125] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                    <span>Mercado global</span>
+                    {searchingMarket && <span className="text-[#00C805]">Buscando...</span>}
+                  </div>
+                  {!searchingMarket && marketResults.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSymbol(searchQuery.trim().toUpperCase())}
+                      className="flex w-full items-center justify-between px-3 py-3 text-left text-xs"
+                    >
+                      <span className="text-[#d4d8dd]">
+                        Abrir <strong className="text-white">{searchQuery.trim().toUpperCase()}</strong>
+                      </span>
+                      <span className="font-semibold text-[#00C805]">Ver →</span>
+                    </button>
+                  ) : (
+                    marketResults.map((item) => (
+                      <div
+                        key={`mob-${item.symbol}-${item.exchange}`}
+                        className="flex items-center justify-between gap-2 border-b border-[#1a1d21] px-3 py-2.5 last:border-b-0"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectSymbol(item.symbol, item.name)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="text-xs font-bold text-white">{item.symbol}</div>
+                          <div className="truncate text-[11px] text-[#9ba3ab]">{item.name}</div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickCompareFromSearch(item.symbol, item.symbol)}
+                          className="shrink-0 rounded-full border border-[#26292e] bg-black px-2.5 py-1 text-[10px] font-semibold text-[#d4d8dd]"
+                        >
+                          Comparar
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </header>
 
-      <main className="mx-auto max-w-[1260px] px-4 pb-24 pt-6 sm:px-6 md:pb-10">
+      <main className="mx-auto w-full max-w-[1260px] px-4 pb-24 pt-5 sm:px-6 md:pb-10">
         {errorMsg && (
           <div className="mb-6 flex items-center gap-2 rounded-md border border-[#FF5000]/40 bg-[#FF5000]/10 px-4 py-3 text-sm text-[#FF5000]">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -699,9 +823,9 @@ export default function App() {
         ) : (
           <>
             {tab === 'overview' && (
-              <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
+              <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-10">
                 {/* LEFT MAIN COLUMN (~68% — Pure Robinhood Canvas) */}
-                <div className="space-y-8 lg:col-span-8">
+                <div className="min-w-0 space-y-8 lg:col-span-8">
                   <PerformanceChart
                     summary={summary}
                     performance={performance}
@@ -788,7 +912,7 @@ export default function App() {
                 </div>
 
                 {/* RIGHT STICKY SIDEBAR (~32% — Authentic Robinhood Watchlist / Stocks Panel) */}
-                <aside className="lg:sticky lg:top-20 lg:col-span-4">
+                <aside className="min-w-0 lg:sticky lg:top-20 lg:col-span-4">
                   <div className="overflow-hidden rounded-md border border-[#26292e] bg-[#121417]">
                     {/* Sidebar Header */}
                     <div className="flex items-center justify-between border-b border-[#26292e] px-5 py-4">

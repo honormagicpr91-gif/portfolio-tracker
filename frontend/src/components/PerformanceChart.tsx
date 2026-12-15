@@ -232,11 +232,11 @@ export const PerformanceChart: React.FC<Props> = ({
   }
 
   return (
-    <section>
+    <section className="min-w-0">
       {/* Hero Portfolio Balance Header — Pure Robinhood */}
       <div className="select-none">
         <div className="text-[13px] font-medium text-[#8c939a]">Inversión total</div>
-        <div className="mt-1 text-[36px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
+        <div className="mt-1 text-[32px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
           {formatCurrency(heroDisplay.value, currency)}
         </div>
 
@@ -301,7 +301,7 @@ export const PerformanceChart: React.FC<Props> = ({
       </div>
 
       {/* Main Gridless Robinhood Chart */}
-      <div className="mt-5 h-[290px] w-full sm:h-[320px]">
+      <div className="mt-4 h-[235px] w-full sm:mt-5 sm:h-[315px]">
         {loading && series.length === 0 ? (
           <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
             Cargando gráfica de mercado...
@@ -405,8 +405,8 @@ export const PerformanceChart: React.FC<Props> = ({
       </div>
 
       {/* Iconic Robinhood Bottom Timeframe Bar */}
-      <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-[#26292e]">
-        <div className="flex items-center gap-1 overflow-x-auto sm:gap-2">
+      <div className="mt-1 flex flex-col gap-2 border-b border-[#26292e] sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="flex w-full items-center justify-between sm:w-auto sm:justify-start sm:gap-2">
           {TIMEFRAMES.map((tf) => {
             const active = timeframe === tf.id
             return (
@@ -419,7 +419,7 @@ export const PerformanceChart: React.FC<Props> = ({
                     ? { color: accentColor, borderBottomColor: accentColor }
                     : undefined
                 }
-                className={`border-b-2 px-2 pb-2.5 pt-1 text-[13px] font-bold transition ${
+                className={`border-b-2 px-1 pb-2.5 pt-1 text-[12px] font-bold transition sm:px-2 sm:text-[13px] ${
                   active
                     ? ''
                     : 'border-transparent text-white hover:text-[#9ba3ab]'
@@ -432,7 +432,7 @@ export const PerformanceChart: React.FC<Props> = ({
         </div>
 
         {/* Clean mode switch */}
-        <div className="flex items-center gap-3 pb-2 text-[12px] font-semibold">
+        <div className="flex items-center justify-end gap-3 pb-2 text-[12px] font-semibold">
           <button
             type="button"
             onClick={() => setChartMode('pct')}
@@ -484,18 +484,18 @@ export const PerformanceChart: React.FC<Props> = ({
             )
           })}
 
-          <form onSubmit={handleAddBench} className="inline-flex items-center gap-1">
+          <form onSubmit={handleAddBench} className="flex w-full items-center gap-1.5 sm:inline-flex sm:w-auto">
             <input
               type="text"
               value={customTicker}
               onChange={(e) => setCustomTicker(e.target.value)}
               placeholder="+ Activo o índice (ej. KKR, QQQ)"
-              className="w-48 rounded-full border border-[#26292e] bg-black px-3 py-1 text-xs text-white placeholder-[#6c737a] focus:border-[#00C805] focus:outline-none"
+              className="min-w-0 flex-1 rounded-full border border-[#26292e] bg-black px-3 py-1.5 text-sm text-white placeholder-[#6c737a] focus:border-[#00C805] focus:outline-none sm:w-48 sm:flex-none sm:py-1 sm:text-xs"
             />
             <button
               type="submit"
               disabled={addingBench || !customTicker.trim()}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#26292e] bg-[#121417] text-[#9ba3ab] transition hover:border-[#3c4149] hover:text-white disabled:opacity-40"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#26292e] bg-[#121417] text-[#9ba3ab] transition hover:border-[#3c4149] hover:text-white disabled:opacity-40 sm:h-6 sm:w-6"
               title="Agregar índice o acción para comparar"
             >
               <Plus className="h-3.5 w-3.5" />

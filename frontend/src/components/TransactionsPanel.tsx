@@ -128,7 +128,7 @@ export const TransactionModal: React.FC<ModalProps> = ({
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-400">Tipo de movimiento</label>
-            <div className="mt-1.5 grid grid-cols-5 gap-1.5">
+            <div className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
               {(['BUY', 'SELL', 'DIVIDEND', 'DEPOSIT', 'WITHDRAWAL'] as TxType[]).map((t) => (
                 <button
                   key={t}
@@ -334,7 +334,7 @@ export const TransactionsPanel: React.FC<PanelProps> = ({
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Filtrar por ticker o nota..."
-            className="rounded border border-[#26292e] bg-black px-3 py-1.5 text-xs text-white placeholder-[#6c737a] focus:border-[#4b525a] focus:outline-none"
+            className="w-full rounded border border-[#26292e] bg-black px-3 py-2 text-sm text-white placeholder-[#6c737a] focus:border-[#4b525a] focus:outline-none sm:w-auto sm:py-1.5 sm:text-xs"
           />
           {transactions.length > 0 && (
             <button
@@ -370,70 +370,127 @@ export const TransactionsPanel: React.FC<PanelProps> = ({
           No hay movimientos registrados que coincidan con el filtro.
         </div>
       ) : (
-        <div className="mt-5 overflow-x-auto">
-          <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-[#26292e] text-[11px] font-semibold uppercase tracking-wider text-[#8c939a]">
-                <th className="pb-3">Fecha</th>
-                <th className="pb-3">Tipo</th>
-                <th className="pb-3">Activo</th>
-                <th className="pb-3 text-right">Títulos</th>
-                <th className="pb-3 text-right">Precio / Monto</th>
-                <th className="pb-3 text-right">Total</th>
-                <th className="pb-3 pl-4">Notas</th>
-                <th className="pb-3 text-right">Acciones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1e2125]">
-              {filtered.map((tx) => {
-                const meta = TX_LABELS[tx.type]
-                const isShareTx = tx.type === 'BUY' || tx.type === 'SELL'
-                const total = isShareTx ? tx.shares * tx.price + tx.fee : tx.price
-                return (
-                  <tr key={tx.id} className="hover:bg-[#121417]">
-                    <td className="py-3.5 text-[#d4d8dd] tabular-nums">{tx.date}</td>
-                    <td className="py-3.5">
-                      <span className={`rounded px-2 py-0.5 text-xs font-semibold ${meta.badge}`}>
+        <>
+          {/* Mobile Native History List (< md) */}
+          <div className="mt-4 divide-y divide-[#1e2125] border-t border-[#26292e] md:hidden">
+            {filtered.map((tx) => {
+              const meta = TX_LABELS[tx.type]
+              const isShareTx = tx.type === 'BUY' || tx.type === 'SELL'
+              const total = isShareTx ? tx.shares * tx.price + tx.fee : tx.price
+              return (
+                <div key={tx.id} className="flex items-start justify-between gap-3 py-3.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-white">{tx.symbol}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${meta.badge}`}>
                         {meta.label}
                       </span>
-                    </td>
-                    <td className="py-3.5 font-bold text-white">{tx.symbol}</td>
-                    <td className="py-3.5 text-right text-[#d4d8dd] tabular-nums">
-                      {isShareTx ? formatShares(tx.shares) : '—'}
-                    </td>
-                    <td className="py-3.5 text-right text-[#d4d8dd] tabular-nums">
-                      {formatCurrency(tx.price, 'USD')}
-                    </td>
-                    <td className="py-3.5 text-right font-semibold text-white tabular-nums">
+                    </div>
+                    <div className="mt-1 text-xs text-[#8c939a] tabular-nums">
+                      {tx.date}
+                      {isShareTx
+                        ? ` · ${formatShares(tx.shares)} × ${formatCurrency(tx.price, 'USD')}`
+                        : ''}
+                    </div>
+                    {tx.notes && (
+                      <div className="mt-0.5 truncate text-[11px] text-[#6c737a]">{tx.notes}</div>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
+                    <div className="text-sm font-bold text-white tabular-nums">
                       {formatCurrency(total, 'USD')}
-                    </td>
-                    <td className="py-3.5 pl-4 text-xs text-[#8c939a]">{tx.notes || '—'}</td>
-                    <td className="py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(tx)}
-                          className="rounded p-1.5 text-[#8c939a] hover:bg-[#1a1d21] hover:text-white"
-                          title="Editar"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDelete(tx.id)}
-                          className="rounded p-1.5 text-[#8c939a] hover:bg-[#FF5000]/15 hover:text-[#FF5000]"
-                          title="Eliminar"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(tx)}
+                        className="rounded p-1.5 text-[#8c939a] active:bg-[#1a1d21] active:text-white"
+                        title="Editar"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDelete(tx.id)}
+                        className="rounded p-1.5 text-[#8c939a] active:bg-[#FF5000]/15 active:text-[#FF5000]"
+                        title="Eliminar"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Desktop Table (>= md) */}
+          <div className="mt-5 hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#26292e] text-[11px] font-semibold uppercase tracking-wider text-[#8c939a]">
+                  <th className="pb-3">Fecha</th>
+                  <th className="pb-3">Tipo</th>
+                  <th className="pb-3">Activo</th>
+                  <th className="pb-3 text-right">Títulos</th>
+                  <th className="pb-3 text-right">Precio / Monto</th>
+                  <th className="pb-3 text-right">Total</th>
+                  <th className="pb-3 pl-4">Notas</th>
+                  <th className="pb-3 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e2125]">
+                {filtered.map((tx) => {
+                  const meta = TX_LABELS[tx.type]
+                  const isShareTx = tx.type === 'BUY' || tx.type === 'SELL'
+                  const total = isShareTx ? tx.shares * tx.price + tx.fee : tx.price
+                  return (
+                    <tr key={tx.id} className="hover:bg-[#121417]">
+                      <td className="py-3.5 text-[#d4d8dd] tabular-nums">{tx.date}</td>
+                      <td className="py-3.5">
+                        <span className={`rounded px-2 py-0.5 text-xs font-semibold ${meta.badge}`}>
+                          {meta.label}
+                        </span>
+                      </td>
+                      <td className="py-3.5 font-bold text-white">{tx.symbol}</td>
+                      <td className="py-3.5 text-right text-[#d4d8dd] tabular-nums">
+                        {isShareTx ? formatShares(tx.shares) : '—'}
+                      </td>
+                      <td className="py-3.5 text-right text-[#d4d8dd] tabular-nums">
+                        {formatCurrency(tx.price, 'USD')}
+                      </td>
+                      <td className="py-3.5 text-right font-semibold text-white tabular-nums">
+                        {formatCurrency(total, 'USD')}
+                      </td>
+                      <td className="py-3.5 pl-4 text-xs text-[#8c939a]">{tx.notes || '—'}</td>
+                      <td className="py-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onEdit(tx)}
+                            className="rounded p-1.5 text-[#8c939a] hover:bg-[#1a1d21] hover:text-white"
+                            title="Editar"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDelete(tx.id)}
+                            className="rounded p-1.5 text-[#8c939a] hover:bg-[#FF5000]/15 hover:text-[#FF5000]"
+                            title="Eliminar"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   )

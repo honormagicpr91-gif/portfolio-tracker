@@ -413,20 +413,20 @@ export const AssetDetailModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm sm:p-5"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 p-0 backdrop-blur-sm sm:items-center sm:p-5"
       onClick={onClose}
     >
       <div
-        className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-[#26292e] bg-black p-6 shadow-2xl"
+        className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-t-2xl border-t border-[#26292e] bg-black p-4 pb-8 shadow-2xl sm:rounded-lg sm:border sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Robinhood Stock Header */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="select-none">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 select-none">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#8c939a]">
               <span className="text-white">{symbol}</span>
               <span>·</span>
-              <span>{resolvedSector}</span>
+              <span className="truncate">{resolvedSector}</span>
               {(detail?.splits_applied?.length || position?.splits_applied?.length) ? (
                 <span className="rounded bg-[#00C805]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00C805]">
                   Split {(detail?.splits_applied?.[0] ?? position?.splits_applied?.[0])?.label} ajustado
@@ -438,10 +438,10 @@ export const AssetDetailModal: React.FC<Props> = ({
                 </span>
               )}
             </div>
-            <h2 className="mt-0.5 text-2xl font-bold tracking-tight text-white">
+            <h2 className="mt-0.5 truncate text-xl font-bold tracking-tight text-white sm:text-2xl">
               {resolvedName}
             </h2>
-            <div className="mt-2 text-[34px] font-bold leading-none tracking-[-0.03em] text-white tabular-nums">
+            <div className="mt-2 text-[30px] font-bold leading-none tracking-[-0.03em] text-white tabular-nums sm:text-[34px]">
               {displayedPrice > 0 ? formatCurrency(displayedPrice, currency) : '—'}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px] tabular-nums">
@@ -460,7 +460,18 @@ export const AssetDetailModal: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="shrink-0 rounded-full p-2 text-[#8c939a] transition hover:bg-[#1a1d21] hover:text-white"
+            aria-label="Cerrar detalle"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {(onCompareSymbol || onBuySymbol) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             {onCompareSymbol && (
               <button
                 type="button"
@@ -482,19 +493,11 @@ export const AssetDetailModal: React.FC<Props> = ({
                 <span>Comprar</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full p-2 text-[#8c939a] transition hover:bg-[#1a1d21] hover:text-white"
-              aria-label="Cerrar detalle"
-            >
-              <X className="h-5 w-5" />
-            </button>
           </div>
-        </div>
+        )}
 
         {/* Gridless Robinhood Stock Chart with Pulsing Buy/Sell Dots */}
-        <div className="mt-5 h-64 w-full">
+        <div className="mt-4 h-56 w-full sm:mt-5 sm:h-64">
           {loading ? (
             <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
               Cargando histórico de {symbol}...
@@ -555,8 +558,8 @@ export const AssetDetailModal: React.FC<Props> = ({
         </div>
 
         {/* Robinhood Bottom Timeframe Bar */}
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-3 border-b border-[#26292e]">
-          <div className="flex items-center gap-1 overflow-x-auto sm:gap-2">
+        <div className="mt-1 flex flex-col gap-2 border-b border-[#26292e] sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+          <div className="flex w-full items-center justify-between sm:w-auto sm:justify-start sm:gap-2">
             {DETAIL_TIMEFRAMES.map((tf) => {
               const active = timeframe === tf.id
               return (
@@ -569,7 +572,7 @@ export const AssetDetailModal: React.FC<Props> = ({
                       ? { color: accentColor, borderBottomColor: accentColor }
                       : undefined
                   }
-                  className={`border-b-2 px-2 pb-2.5 pt-1 text-[13px] font-bold transition ${
+                  className={`border-b-2 px-1 pb-2.5 pt-1 text-[12px] font-bold transition sm:px-2 sm:text-[13px] ${
                     active ? '' : 'border-transparent text-white hover:text-[#9ba3ab]'
                   }`}
                 >
@@ -579,7 +582,7 @@ export const AssetDetailModal: React.FC<Props> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-3 pb-2 text-xs">
+          <div className="flex items-center justify-end gap-3 pb-2 text-xs">
             <button
               type="button"
               onClick={() => setShowBenchmark((v) => !v)}
