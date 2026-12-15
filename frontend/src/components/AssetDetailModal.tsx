@@ -12,6 +12,7 @@ import { Plus, TrendingUp, X } from 'lucide-react'
 import { api } from '../api'
 import type { AssetDetailResponse, Position, Timeframe, Transaction } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
+import { CompanyLogo } from './CompanyLogo'
 
 const DETAIL_TIMEFRAMES: Array<{ id: Timeframe; label: string; caption: string }> = [
   { id: '1D', label: '1D', caption: 'Hoy' },
@@ -438,9 +439,12 @@ export const AssetDetailModal: React.FC<Props> = ({
                 </span>
               )}
             </div>
-            <h2 className="mt-0.5 truncate text-xl font-bold tracking-tight text-white sm:text-2xl">
-              {resolvedName}
-            </h2>
+            <div className="mt-1 flex items-center gap-2.5">
+              <CompanyLogo symbol={symbol} domain={position?.website_domain} size={30} />
+              <h2 className="truncate text-xl font-bold tracking-tight text-white sm:text-2xl">
+                {resolvedName}
+              </h2>
+            </div>
             <div className="mt-2 text-[30px] font-bold leading-none tracking-[-0.03em] text-white tabular-nums sm:text-[34px]">
               {displayedPrice > 0 ? formatCurrency(displayedPrice, currency) : '—'}
             </div>

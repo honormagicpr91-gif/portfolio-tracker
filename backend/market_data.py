@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import yfinance as yf
@@ -47,6 +48,19 @@ def _clean_float(val: Any) -> float | None:
         return None
 
 
+def _extract_domain(url: Any) -> str:
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        parsed = urlparse(url if "://" in url else f"https://{url}")
+        host = (parsed.netloc or "").lower().strip()
+        if host.startswith("www."):
+            host = host[4:]
+        return host
+    except Exception:
+        return ""
+
+
 def _get_metadata(symbol: str) -> dict[str, str]:
     now = time.time()
     with _CACHE_LOCK:
@@ -54,14 +68,30 @@ def _get_metadata(symbol: str) -> dict[str, str]:
         if cached and now - cached[0] < META_TTL_SEC:
             return cached[1]
 
-    meta = {"name": symbol, "sector": "Otros", "currency": "USD", "market_state": "REGULAR"}
+    meta = {
+        "name": symbol,
+        "sector": "Otros",
+        "currency": "USD",
+        "market_state": "REGULAR",
+        "country": "",
+        "website_domain": "",
+        "quote_type": "EQUITY",
+    }
     try:
         ticker = yf.Ticker(symbol)
         info = ticker.info or {}
+        quote_type = str(info.get("quoteType") or "EQUITY").upper()
+        currency = str(info.get("currency") or "USD")
+        country = str(info.get("country") or "").strip()
+        if not country and quote_type == "ETF" and currency == "USD":
+            country = "United States"
         meta["name"] = info.get("shortName") or info.get("longName") or symbol
-        meta["sector"] = info.get("sector") or info.get("quoteType") or "Otros"
-        meta["currency"] = info.get("currency") or "USD"
+        meta["sector"] = info.get("sector") or quote_type or "Otros"
+        meta["currency"] = currency
         meta["market_state"] = info.get("marketState") or "REGULAR"
+        meta["country"] = country
+        meta["website_domain"] = _extract_domain(info.get("website"))
+        meta["quote_type"] = quote_type
     except Exception:
         pass
 
@@ -131,6 +161,9 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                     "sector": meta["sector"],
                     "currency": meta["currency"],
                     "market_state": meta["market_state"],
+                    "country": meta["country"],
+                    "website_domain": meta["website_domain"],
+                    "quote_type": meta["quote_type"],
                 }
 
         if quote_data is None:
@@ -153,6 +186,9 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                         "sector": meta["sector"],
                         "currency": getattr(fi, "currency", None) or meta["currency"],
                         "market_state": meta["market_state"],
+                        "country": meta["country"],
+                        "website_domain": meta["website_domain"],
+                        "quote_type": meta["quote_type"],
                         "source": "yahoo",
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }
@@ -199,6 +235,9 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                                 "sector": meta["sector"],
                                 "currency": meta["currency"],
                                 "market_state": meta["market_state"],
+                                "country": meta["country"],
+                                "website_domain": meta["website_domain"],
+                                "quote_type": meta["quote_type"],
                                 "source": "yahoo",
                                 "updated_at": datetime.now(timezone.utc).isoformat(),
                             }
@@ -224,6 +263,9 @@ def get_quotes(symbols: list[str], finnhub_api_key: str = "") -> dict[str, dict[
                 "sector": meta["sector"],
                 "currency": meta["currency"],
                 "market_state": "UNAVAILABLE",
+                "country": meta["country"],
+                "website_domain": meta["website_domain"],
+                "quote_type": meta["quote_type"],
                 "source": "unavailable",
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }

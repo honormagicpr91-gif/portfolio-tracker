@@ -36,6 +36,9 @@ export interface Position {
   symbol: string
   name: string
   sector: string
+  country?: string
+  website_domain?: string
+  quote_type?: string
   currency: string
   shares: number
   avg_cost: number

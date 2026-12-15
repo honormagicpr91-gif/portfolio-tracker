@@ -25,6 +25,7 @@ import { PerformanceChart } from './components/PerformanceChart'
 import { PositionsTable } from './components/PositionsTable'
 import { SettingsModal } from './components/SettingsModal'
 import { TransactionModal, TransactionsPanel } from './components/TransactionsPanel'
+import { WorldExposureMap } from './components/WorldExposureMap'
 import type {
   AuthStatusResponse,
   AuthUser,
@@ -36,7 +37,7 @@ import type {
   Timeframe,
   Transaction,
 } from './types'
-import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from './utils/format'
+import { formatCurrency, formatPct, formatSignedCurrency } from './utils/format'
 
 type Tab = 'overview' | 'positions' | 'transactions'
 
@@ -89,7 +90,6 @@ export default function App() {
   const searchBoxRef = useRef<HTMLDivElement | null>(null)
   const mobileSearchRef = useRef<HTMLDivElement | null>(null)
   const [buyingPowerExpanded, setBuyingPowerExpanded] = useState(false)
-  const [sidebarMetric, setSidebarMetric] = useState<'day' | 'total'>('day')
 
   const [txModalOpen, setTxModalOpen] = useState(false)
   const [presetBuy, setPresetBuy] = useState<{ symbol: string; price?: number } | null>(null)
@@ -823,232 +823,136 @@ export default function App() {
         ) : (
           <>
             {tab === 'overview' && (
-              <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-10">
-                {/* LEFT MAIN COLUMN (~68% — Pure Robinhood Canvas) */}
-                <div className="min-w-0 space-y-8 lg:col-span-8">
-                  <PerformanceChart
-                    summary={summary}
-                    performance={performance}
-                    loading={loadingPerf}
-                    timeframe={timeframe}
-                    onTimeframeChange={setTimeframe}
-                    selectedBenchmarks={selectedBenchmarks}
-                    onToggleBenchmark={handleToggleBenchmark}
-                    availableBenchmarks={benchmarks}
-                    onAddCustomBenchmark={handleAddCustomBenchmark}
-                    currency={currency}
-                    accentColor={accentColor}
-                  />
+              <div className="min-w-0 space-y-8">
+                {/* Full-Width Hero Robinhood Chart vs S&P 500 */}
+                <PerformanceChart
+                  summary={summary}
+                  performance={performance}
+                  loading={loadingPerf}
+                  timeframe={timeframe}
+                  onTimeframeChange={setTimeframe}
+                  selectedBenchmarks={selectedBenchmarks}
+                  onToggleBenchmark={handleToggleBenchmark}
+                  availableBenchmarks={benchmarks}
+                  onAddCustomBenchmark={handleAddCustomBenchmark}
+                  currency={currency}
+                  accentColor={accentColor}
+                />
 
-                  {/* Classic Robinhood Expandable Buying Power Row */}
-                  <section className="border-b border-[#26292e] pb-5">
-                    <button
-                      type="button"
-                      onClick={() => setBuyingPowerExpanded((v) => !v)}
-                      className="flex w-full items-center justify-between py-1 text-left transition hover:opacity-85"
-                    >
+                {/* Classic Robinhood Expandable Buying Power & Account Summary Row */}
+                <section className="border-b border-[#26292e] pb-5">
+                  <button
+                    type="button"
+                    onClick={() => setBuyingPowerExpanded((v) => !v)}
+                    className="flex w-full items-center justify-between py-1 text-left transition hover:opacity-85"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
                       <span className="text-[15px] font-bold text-white">Poder de compra</span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[15px] font-bold text-white tabular-nums">
-                          {summary ? formatCurrency(summary.cash_balance, currency) : '—'}
-                        </span>
-                        {buyingPowerExpanded ? (
-                          <ChevronUp className="h-4 w-4 text-[#8c939a]" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 text-[#8c939a]" />
-                        )}
-                      </div>
-                    </button>
-
-                    {buyingPowerExpanded && summary && (
-                      <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-[#1e2125] pt-4 text-[13px] sm:grid-cols-4">
-                        <div>
-                          <div className="text-[#8c939a]">Valor en activos</div>
-                          <div className="mt-0.5 font-semibold text-white tabular-nums">
-                            {formatCurrency(summary.holdings_value, currency)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[#8c939a]">Costo invertido</div>
-                          <div className="mt-0.5 font-semibold text-white tabular-nums">
-                            {formatCurrency(summary.cost_basis, currency)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[#8c939a]">Ganancia realizada</div>
-                          <div
-                            className="mt-0.5 font-semibold tabular-nums"
-                            style={{
-                              color: summary.realized_pnl >= 0 ? '#00C805' : '#FF5000',
-                            }}
-                          >
-                            {formatSignedCurrency(summary.realized_pnl, currency)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[#8c939a]">Dividendos</div>
-                          <div className="mt-0.5 font-semibold text-white tabular-nums">
-                            {formatCurrency(summary.total_dividends, currency)}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-
-                  {/* Mapa de Calor — Clean flat integration */}
-                  <AllocationChart
-                    positions={positions}
-                    cashBalance={summary?.cash_balance ?? 0}
-                    currency={currency}
-                    onSelectSymbol={handleSelectSymbol}
-                  />
-
-                  {/* Positions Table */}
-                  <PositionsTable
-                    positions={positions}
-                    currency={currency}
-                    onSelectSymbol={handleSelectSymbol}
-                  />
-                </div>
-
-                {/* RIGHT STICKY SIDEBAR (~32% — Authentic Robinhood Watchlist / Stocks Panel) */}
-                <aside className="min-w-0 lg:sticky lg:top-20 lg:col-span-4">
-                  <div className="overflow-hidden rounded-md border border-[#26292e] bg-[#121417]">
-                    {/* Sidebar Header */}
-                    <div className="flex items-center justify-between border-b border-[#26292e] px-5 py-4">
-                      <div>
-                        <h2 className="text-[15px] font-bold text-white">Posiciones</h2>
-                        <div className="mt-0.5 text-[11px] text-[#8c939a]">
-                          {positions.length}{' '}
-                          {positions.length === 1 ? 'acción' : 'acciones'} · Act. {lastUpdatedLabel}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => setSidebarMetric('day')}
-                          style={sidebarMetric === 'day' ? { color: accentColor } : undefined}
-                          className={
-                            sidebarMetric === 'day'
-                              ? ''
-                              : 'text-[#8c939a] transition hover:text-white'
-                          }
-                        >
-                          Hoy
-                        </button>
-                        <span className="text-[#26292e]">/</span>
-                        <button
-                          type="button"
-                          onClick={() => setSidebarMetric('total')}
-                          style={sidebarMetric === 'total' ? { color: accentColor } : undefined}
-                          className={
-                            sidebarMetric === 'total'
-                              ? ''
-                              : 'text-[#8c939a] transition hover:text-white'
-                          }
-                        >
-                          Total
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Stock Rows */}
-                    <div className="max-h-[430px] divide-y divide-[#1e2125] overflow-y-auto">
-                      {positions.length === 0 ? (
-                        <div className="px-5 py-8 text-center text-xs text-[#8c939a]">
-                          Sin posiciones activas
-                        </div>
-                      ) : (
-                        positions.map((pos) => {
-                          const pct =
-                            sidebarMetric === 'day' ? pos.day_change_pct : pos.unrealized_pct
-                          const isUp = pct >= 0
-                          const rowColor = isUp ? '#00C805' : '#FF5000'
-                          return (
-                            <button
-                              key={pos.symbol}
-                              type="button"
-                              onClick={() => handleSelectSymbol(pos.symbol, pos.name)}
-                              className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-[#1a1d21]"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-[13px] font-bold text-white">
-                                  {pos.symbol}
-                                </div>
-                                <div className="mt-0.5 text-[11px] text-[#8c939a] tabular-nums">
-                                  {formatShares(pos.shares)} títulos
-                                </div>
-                              </div>
-
-                              {/* Mini visual weight bar */}
-                              <div className="hidden flex-col items-center sm:flex">
-                                <div className="h-[3px] w-12 overflow-hidden rounded-full bg-[#26292e]">
-                                  <div
-                                    className="h-full rounded-full"
-                                    style={{
-                                      width: `${Math.min(100, Math.max(8, pos.weight_pct))}%`,
-                                      backgroundColor: rowColor,
-                                    }}
-                                  />
-                                </div>
-                                <span className="mt-1 text-[10px] text-[#6c737a] tabular-nums">
-                                  {pos.weight_pct.toFixed(1)}%
-                                </span>
-                              </div>
-
-                              <div className="shrink-0 text-right tabular-nums">
-                                <div className="text-[13px] font-semibold text-white">
-                                  {formatCurrency(pos.current_price, currency)}
-                                </div>
-                                <div
-                                  className="mt-0.5 text-[12px] font-semibold"
-                                  style={{ color: rowColor }}
-                                >
-                                  {formatPct(pct)}
-                                </div>
-                              </div>
-                            </button>
-                          )
-                        })
-                      )}
-                    </div>
-
-                    {/* Clean Account Summary Footer inside Robinhood Sidebar */}
-                    {summary && (
-                      <div className="space-y-2.5 border-t border-[#26292e] bg-[#0c0e10] px-5 py-4 text-[12px] tabular-nums">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[#8c939a]">Plusvalía abierta</span>
-                          <span
+                      {summary && (
+                        <span className="hidden text-xs text-[#8c939a] tabular-nums sm:inline">
+                          Plusvalía abierta:{' '}
+                          <strong
                             className="font-semibold"
-                            style={{
-                              color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000',
-                            }}
+                            style={{ color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000' }}
                           >
                             {formatSignedCurrency(summary.unrealized_pnl, currency)} (
                             {formatPct(summary.unrealized_pct)})
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-[#8c939a]">Retorno acumulado</span>
-                          <span
+                          </strong>
+                          {' · '}
+                          Retorno total:{' '}
+                          <strong
                             className="font-semibold"
-                            style={{
-                              color: summary.total_return >= 0 ? '#00C805' : '#FF5000',
-                            }}
+                            style={{ color: summary.total_return >= 0 ? '#00C805' : '#FF5000' }}
                           >
                             {formatSignedCurrency(summary.total_return, currency)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-[#8c939a]">Efectivo disponible</span>
-                          <span className="font-semibold text-white">
-                            {formatCurrency(summary.cash_balance, currency)}
-                          </span>
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-[15px] font-bold text-white tabular-nums">
+                        {summary ? formatCurrency(summary.cash_balance, currency) : '—'}
+                      </span>
+                      {buyingPowerExpanded ? (
+                        <ChevronUp className="h-4 w-4 text-[#8c939a]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-[#8c939a]" />
+                      )}
+                    </div>
+                  </button>
+
+                  {buyingPowerExpanded && summary && (
+                    <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-[#1e2125] pt-4 text-[13px] sm:grid-cols-3 lg:grid-cols-6">
+                      <div>
+                        <div className="text-[#8c939a]">Valor en activos</div>
+                        <div className="mt-0.5 font-semibold text-white tabular-nums">
+                          {formatCurrency(summary.holdings_value, currency)}
                         </div>
                       </div>
-                    )}
-                  </div>
-                </aside>
+                      <div>
+                        <div className="text-[#8c939a]">Costo invertido</div>
+                        <div className="mt-0.5 font-semibold text-white tabular-nums">
+                          {formatCurrency(summary.cost_basis, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#8c939a]">Plusvalía abierta</div>
+                        <div
+                          className="mt-0.5 font-semibold tabular-nums"
+                          style={{ color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000' }}
+                        >
+                          {formatSignedCurrency(summary.unrealized_pnl, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#8c939a]">Ganancia realizada</div>
+                        <div
+                          className="mt-0.5 font-semibold tabular-nums"
+                          style={{ color: summary.realized_pnl >= 0 ? '#00C805' : '#FF5000' }}
+                        >
+                          {formatSignedCurrency(summary.realized_pnl, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#8c939a]">Dividendos</div>
+                        <div className="mt-0.5 font-semibold text-white tabular-nums">
+                          {formatCurrency(summary.total_dividends, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[#8c939a]">Retorno acumulado</div>
+                        <div
+                          className="mt-0.5 font-semibold tabular-nums"
+                          style={{ color: summary.total_return >= 0 ? '#00C805' : '#FF5000' }}
+                        >
+                          {formatSignedCurrency(summary.total_return, currency)}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* Full-Width Mapa de Calor with Company Logos */}
+                <AllocationChart
+                  positions={positions}
+                  cashBalance={summary?.cash_balance ?? 0}
+                  currency={currency}
+                  onSelectSymbol={handleSelectSymbol}
+                />
+
+                {/* Interactive World Map of Portfolio Company Origins */}
+                <WorldExposureMap
+                  positions={positions}
+                  currency={currency}
+                  onSelectSymbol={handleSelectSymbol}
+                />
+
+                {/* Full-Width Positions List / Table */}
+                <PositionsTable
+                  positions={positions}
+                  currency={currency}
+                  onSelectSymbol={handleSelectSymbol}
+                />
               </div>
             )}
 

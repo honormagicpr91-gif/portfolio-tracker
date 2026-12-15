@@ -1,6 +1,7 @@
 import React from 'react'
 import type { Position } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
+import { CompanyLogo } from './CompanyLogo'
 
 interface Props {
   positions: Position[]
@@ -43,25 +44,28 @@ export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectS
                   onClick={() => onSelectSymbol(pos.symbol)}
                   className="flex w-full items-center justify-between gap-3 py-3.5 text-left active:bg-[#121417]"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[14px] font-bold text-white">{pos.symbol}</span>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
-                        style={{
-                          backgroundColor: isDayUp
-                            ? 'rgba(0, 200, 5, 0.14)'
-                            : 'rgba(255, 80, 0, 0.14)',
-                          color: isDayUp ? '#00C805' : '#FF5000',
-                        }}
-                      >
-                        Hoy {formatPct(pos.day_change_pct)}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-xs text-[#8c939a]">{pos.name}</div>
-                    <div className="mt-1 text-[11px] text-[#6c737a] tabular-nums">
-                      {formatShares(pos.shares)} tít. · Prom. {formatCurrency(pos.avg_cost, currency)} ·{' '}
-                      {pos.weight_pct.toFixed(1)}%
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <CompanyLogo symbol={pos.symbol} domain={pos.website_domain} size={28} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-bold text-white">{pos.symbol}</span>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                          style={{
+                            backgroundColor: isDayUp
+                              ? 'rgba(0, 200, 5, 0.14)'
+                              : 'rgba(255, 80, 0, 0.14)',
+                            color: isDayUp ? '#00C805' : '#FF5000',
+                          }}
+                        >
+                          Hoy {formatPct(pos.day_change_pct)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-xs text-[#8c939a]">{pos.name}</div>
+                      <div className="mt-1 text-[11px] text-[#6c737a] tabular-nums">
+                        {formatShares(pos.shares)} tít. · Prom. {formatCurrency(pos.avg_cost, currency)} ·{' '}
+                        {pos.weight_pct.toFixed(1)}%
+                      </div>
                     </div>
                   </div>
 
@@ -110,9 +114,14 @@ export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectS
                       className="cursor-pointer transition hover:bg-[#121417]"
                     >
                       <td className="py-4 pr-3">
-                        <div className="font-bold text-white">{pos.symbol}</div>
-                        <div className="max-w-[200px] truncate text-xs text-[#8c939a]">
-                          {pos.name}
+                        <div className="flex items-center gap-2.5">
+                          <CompanyLogo symbol={pos.symbol} domain={pos.website_domain} size={28} />
+                          <div className="min-w-0">
+                            <div className="font-bold text-white">{pos.symbol}</div>
+                            <div className="max-w-[200px] truncate text-xs text-[#8c939a]">
+                              {pos.name}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="py-4 text-right text-[#d4d8dd] tabular-nums">

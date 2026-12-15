@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { Position } from '../types'
 import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format'
+import { CompanyLogo } from './CompanyLogo'
 
 type HeatMetric = 'day' | 'total'
 
@@ -16,6 +17,8 @@ interface HeatmapItem {
   name: string
   label: string
   sector: string
+  country: string
+  domain: string
   value: number
   weight: number
   isCash: boolean
@@ -148,7 +151,6 @@ interface TileTheme {
   border: string
 }
 
-// Robinhood-inspired green (#00C805 shades) & red-orange (#FF5000 shades), white-text WCAG safe
 function getTileTheme(pct: number, metric: HeatMetric, isCash: boolean): TileTheme {
   if (isCash) {
     return { bg: '#1e2125', border: '#343940' }
@@ -188,8 +190,8 @@ export const AllocationChart: React.FC<Props> = ({
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState<{ width: number; height: number }>({
-    width: 640,
-    height: 280,
+    width: 960,
+    height: 360,
   })
 
   useEffect(() => {
@@ -214,6 +216,8 @@ export const AllocationChart: React.FC<Props> = ({
         name: p.symbol,
         label: p.name,
         sector: p.sector,
+        country: p.country || '',
+        domain: p.website_domain || '',
         value: p.market_value,
         weight: p.weight_pct,
         isCash: false,
@@ -229,6 +233,8 @@ export const AllocationChart: React.FC<Props> = ({
               name: 'CASH',
               label: 'Efectivo disponible',
               sector: 'Efectivo',
+              country: '',
+              domain: '',
               value: cashBalance,
               weight: 0,
               isCash: true,
@@ -272,8 +278,8 @@ export const AllocationChart: React.FC<Props> = ({
 
   const tooltipStyle = useMemo<React.CSSProperties>(() => {
     if (!cursorPos) return { display: 'none' }
-    const tooltipW = Math.min(248, Math.max(185, size.width - 12))
-    const tooltipH = 148
+    const tooltipW = Math.min(256, Math.max(190, size.width - 12))
+    const tooltipH = 158
     const offset = 12
     const flipX = cursorPos.x + offset + tooltipW > size.width
     const flipY = cursorPos.y + offset + tooltipH > size.height
@@ -294,12 +300,12 @@ export const AllocationChart: React.FC<Props> = ({
   const scaleLabel = metric === 'day' ? '3%' : '25%'
 
   return (
-    <section className="border-b border-[#26292e] pb-7">
+    <section className="min-w-0 border-b border-[#26292e] pb-8">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h2 className="text-[20px] font-bold tracking-tight text-white">Mapa de Calor</h2>
           <p className="mt-0.5 text-xs text-[#8c939a]">
-            Tamaño por peso en cartera · Color por {metric === 'day' ? 'cambio de hoy' : 'plusvalía total'}
+            Tamaño por peso · Color por {metric === 'day' ? 'cambio de hoy' : 'plusvalía total'} · Haz clic en cualquier empresa para ver su gráfica
           </p>
         </div>
 
@@ -340,16 +346,21 @@ export const AllocationChart: React.FC<Props> = ({
               setHoveredId(null)
               setCursorPos(null)
             }}
-            className="relative mt-4 h-[270px] w-full overflow-hidden rounded-md border border-[#26292e] bg-[#0a0c0e]"
+            className="relative mt-4 h-[310px] w-full overflow-hidden rounded-md border border-[#26292e] bg-[#0a0c0e] sm:h-[380px]"
           >
             {boxes.map(({ item, x, y, w, h }) => {
               const activePct = metric === 'day' ? item.dayPct : item.totalPct
               const theme = getTileTheme(activePct, metric, item.isCash)
               const isHovered = hoveredId === item.id
-              const showTicker = w >= 34 && h >= 22
-              const showPct = w >= 48 && h >= 42
-              const showWeight = w >= 72 && h >= 64
-              const isLarge = w >= 110 && h >= 82
+
+              const isXL = w >= 120 && h >= 100
+              const isMedium = w >= 72 && h >= 66
+              const isCompact = w >= 46 && h >= 44
+              const showLogo = !item.isCash && w >= 30 && h >= 30
+              const showTicker = w >= 36 && (h >= 24 && (!showLogo || h >= 44 || w >= 66))
+              const showPct = w >= 54 && h >= 58
+              const showWeight = w >= 92 && h >= 88
+              const logoSize = isXL ? 30 : isMedium ? 22 : isCompact ? 18 : 16
 
               return (
                 <div
@@ -377,10 +388,18 @@ export const AllocationChart: React.FC<Props> = ({
                       item.isCash ? 'cursor-default' : 'cursor-pointer'
                     } ${isHovered ? 'brightness-125' : 'hover:brightness-110'}`}
                   >
+                    {showLogo && (
+                      <CompanyLogo
+                        symbol={item.name}
+                        domain={item.domain}
+                        size={logoSize}
+                        className={showTicker ? 'mb-1' : ''}
+                      />
+                    )}
                     {showTicker && (
                       <span
-                        className={`max-w-full truncate font-bold leading-tight text-white ${
-                          isLarge ? 'text-sm' : w >= 60 ? 'text-xs' : 'text-[10px]'
+                        className={`max-w-full truncate font-bold leading-tight text-white drop-shadow-sm ${
+                          isXL ? 'text-sm' : isMedium ? 'text-xs' : 'text-[10px]'
                         }`}
                       >
                         {item.name}
@@ -389,7 +408,7 @@ export const AllocationChart: React.FC<Props> = ({
                     {showPct && (
                       <span
                         className={`mt-0.5 max-w-full truncate font-semibold leading-tight text-white/95 tabular-nums ${
-                          isLarge ? 'text-xs' : 'text-[10px]'
+                          isXL ? 'text-xs' : 'text-[10px]'
                         }`}
                       >
                         {item.isCash ? `${item.weight.toFixed(1)}%` : formatPct(activePct)}
@@ -405,19 +424,26 @@ export const AllocationChart: React.FC<Props> = ({
               )
             })}
 
-            {/* High-contrast Robinhood dark tooltip */}
+            {/* High-contrast Robinhood dark tooltip with company logo */}
             {hoveredItem && cursorPos && (
               <div
                 style={tooltipStyle}
-                className="pointer-events-none absolute z-20 rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl"
+                className="pointer-events-none absolute z-20 hidden rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl sm:block"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-white">{hoveredItem.name}</span>
-                  <span className="rounded bg-[#26292e] px-1.5 py-0.5 text-[11px] font-semibold text-[#d4d8dd] tabular-nums">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CompanyLogo
+                      symbol={hoveredItem.name}
+                      domain={hoveredItem.domain}
+                      size={22}
+                    />
+                    <span className="font-bold text-white">{hoveredItem.name}</span>
+                  </div>
+                  <span className="shrink-0 rounded bg-[#26292e] px-1.5 py-0.5 text-[11px] font-semibold text-[#d4d8dd] tabular-nums">
                     {hoveredItem.weight.toFixed(1)}%
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-[#9ba3ab]">
+                <div className="mt-1 truncate text-[11px] text-[#9ba3ab]">
                   {hoveredItem.label}
                 </div>
 
