@@ -4,6 +4,7 @@ import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format
 import { CompanyLogo } from './CompanyLogo'
 
 type HeatMetric = 'day' | 'total'
+type LayoutMode = 'treemap' | 'grid'
 
 interface Props {
   positions: Position[]
@@ -186,28 +187,17 @@ export const AllocationChart: React.FC<Props> = ({
   onSelectSymbol,
 }) => {
   const [metric, setMetric] = useState<HeatMetric>('day')
+  // Default to full-visibility 3-col heatmap grid on narrow mobile screens, proportional treemap on desktop
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 'grid' : 'treemap'
+  )
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState<{ width: number; height: number }>({
     width: 960,
-    height: 360,
+    height: 380,
   })
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const update = () => {
-      const rect = el.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0) {
-        setSize({ width: rect.width, height: rect.height })
-      }
-    }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
 
   const items = useMemo<HeatmapItem[]>(() => {
     const raw: HeatmapItem[] = [
@@ -256,9 +246,34 @@ export const AllocationChart: React.FC<Props> = ({
       .sort((a, b) => b.value - a.value)
   }, [positions, cashBalance])
 
+  // Taller treemap canvas when there are many stocks so small tiles stay readable
+  const treemapHeight = useMemo(() => {
+    const isNarrow = size.width < 560
+    if (isNarrow) {
+      return Math.min(560, Math.max(360, items.length * 22))
+    }
+    return items.length > 18 ? 420 : 370
+  }, [size.width, items.length])
+
+  useEffect(() => {
+    if (layoutMode !== 'treemap') return
+    const el = containerRef.current
+    if (!el) return
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        setSize({ width: rect.width, height: rect.height })
+      }
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [layoutMode, treemapHeight])
+
   const boxes = useMemo(
-    () => computeSquarifiedLayout(items, size.width, size.height),
-    [items, size.width, size.height]
+    () => computeSquarifiedLayout(items, size.width, treemapHeight),
+    [items, size.width, treemapHeight]
   )
 
   const hoveredItem = useMemo(
@@ -282,56 +297,85 @@ export const AllocationChart: React.FC<Props> = ({
     const tooltipH = 158
     const offset = 12
     const flipX = cursorPos.x + offset + tooltipW > size.width
-    const flipY = cursorPos.y + offset + tooltipH > size.height
+    const flipY = cursorPos.y + offset + tooltipH > treemapHeight
     const left = flipX
       ? Math.max(6, cursorPos.x - tooltipW - offset)
       : Math.min(size.width - tooltipW - 6, cursorPos.x + offset)
     const top = flipY
       ? Math.max(6, cursorPos.y - tooltipH - offset)
-      : Math.min(size.height - tooltipH - 6, cursorPos.y + offset)
+      : Math.min(treemapHeight - tooltipH - 6, cursorPos.y + offset)
 
     return {
       left: `${left}px`,
       top: `${top}px`,
       width: `${tooltipW}px`,
     }
-  }, [cursorPos, size.width, size.height])
+  }, [cursorPos, size.width, treemapHeight])
 
   const scaleLabel = metric === 'day' ? '3%' : '25%'
 
   return (
     <section className="min-w-0 border-b border-[#26292e] pb-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-[20px] font-bold tracking-tight text-white">Mapa de Calor</h2>
           <p className="mt-0.5 text-xs text-[#8c939a]">
-            Tamaño por peso · Color por {metric === 'day' ? 'cambio de hoy' : 'plusvalía total'} · Haz clic en cualquier empresa para ver su gráfica
+            {items.length} {items.length === 1 ? 'activo' : 'activos'} · Color por{' '}
+            {metric === 'day' ? 'cambio de hoy' : 'plusvalía total'} · Toca cualquier empresa
           </p>
         </div>
 
-        <div className="flex items-center gap-3 text-[13px] font-semibold">
-          <button
-            type="button"
-            onClick={() => setMetric('day')}
-            className={`border-b-2 pb-1 transition ${
-              metric === 'day'
-                ? 'border-[#00C805] text-[#00C805]'
-                : 'border-transparent text-[#8c939a] hover:text-white'
-            }`}
-          >
-            Hoy
-          </button>
-          <button
-            type="button"
-            onClick={() => setMetric('total')}
-            className={`border-b-2 pb-1 transition ${
-              metric === 'total'
-                ? 'border-[#00C805] text-[#00C805]'
-                : 'border-transparent text-[#8c939a] hover:text-white'
-            }`}
-          >
-            Total
-          </button>
+        <div className="flex flex-wrap items-center gap-4 text-[12px] font-semibold sm:text-[13px]">
+          {/* Layout switch: Cuadrícula (all stocks crisp on phone) vs Proporcional (treemap) */}
+          <div className="inline-flex rounded-full border border-[#26292e] bg-[#121417] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setLayoutMode('treemap')}
+              className={`rounded-full px-2.5 py-1 transition ${
+                layoutMode === 'treemap'
+                  ? 'bg-[#26292e] text-white'
+                  : 'text-[#8c939a] hover:text-white'
+              }`}
+            >
+              Proporcional
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('grid')}
+              className={`rounded-full px-2.5 py-1 transition ${
+                layoutMode === 'grid'
+                  ? 'bg-[#26292e] text-white'
+                  : 'text-[#8c939a] hover:text-white'
+              }`}
+            >
+              Cuadrícula
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMetric('day')}
+              className={`border-b-2 pb-1 transition ${
+                metric === 'day'
+                  ? 'border-[#00C805] text-[#00C805]'
+                  : 'border-transparent text-[#8c939a] hover:text-white'
+              }`}
+            >
+              Hoy
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetric('total')}
+              className={`border-b-2 pb-1 transition ${
+                metric === 'total'
+                  ? 'border-[#00C805] text-[#00C805]'
+                  : 'border-transparent text-[#8c939a] hover:text-white'
+              }`}
+            >
+              Total
+            </button>
+          </div>
         </div>
       </div>
 
@@ -339,149 +383,186 @@ export const AllocationChart: React.FC<Props> = ({
         <div className="py-10 text-center text-sm text-[#8c939a]">Sin posiciones activas</div>
       ) : (
         <>
-          <div
-            ref={containerRef}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={() => {
-              setHoveredId(null)
-              setCursorPos(null)
-            }}
-            className="relative mt-4 h-[310px] w-full overflow-hidden rounded-md border border-[#26292e] bg-[#0a0c0e] sm:h-[380px]"
-          >
-            {boxes.map(({ item, x, y, w, h }) => {
-              const activePct = metric === 'day' ? item.dayPct : item.totalPct
-              const theme = getTileTheme(activePct, metric, item.isCash)
-              const isHovered = hoveredId === item.id
-
-              const isXL = w >= 120 && h >= 100
-              const isMedium = w >= 72 && h >= 66
-              const isCompact = w >= 46 && h >= 44
-              const showLogo = !item.isCash && w >= 30 && h >= 30
-              const showTicker = w >= 36 && (h >= 24 && (!showLogo || h >= 44 || w >= 66))
-              const showPct = w >= 54 && h >= 58
-              const showWeight = w >= 92 && h >= 88
-              const logoSize = isXL ? 30 : isMedium ? 22 : isCompact ? 18 : 16
-
-              return (
-                <div
-                  key={item.id}
-                  style={{
-                    left: `${x}px`,
-                    top: `${y}px`,
-                    width: `${w}px`,
-                    height: `${h}px`,
-                  }}
-                  className="absolute p-[1.5px]"
-                >
+          {layoutMode === 'grid' ? (
+            /* Full-Visibility Mobile & Desktop Heatmap Grid (shows EVERY stock with logo + % + weight) */
+            <div className="mt-4 grid grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+              {items.map((item) => {
+                const activePct = metric === 'day' ? item.dayPct : item.totalPct
+                const theme = getTileTheme(activePct, metric, item.isCash)
+                return (
                   <button
+                    key={item.id}
                     type="button"
                     disabled={item.isCash}
-                    onMouseEnter={() => setHoveredId(item.id)}
-                    onFocus={() => setHoveredId(item.id)}
-                    onBlur={() => setHoveredId(null)}
                     onClick={() => !item.isCash && onSelectSymbol(item.name)}
                     style={{
                       backgroundColor: theme.bg,
-                      borderColor: isHovered ? '#ffffff' : theme.border,
+                      borderColor: theme.border,
                     }}
-                    className={`flex h-full w-full flex-col items-center justify-center overflow-hidden rounded-[4px] border px-1 text-center transition duration-150 ${
-                      item.isCash ? 'cursor-default' : 'cursor-pointer'
-                    } ${isHovered ? 'brightness-125' : 'hover:brightness-110'}`}
+                    className={`flex flex-col items-center justify-center rounded-md border px-1.5 py-2.5 text-center transition active:scale-[0.98] ${
+                      item.isCash ? 'cursor-default' : 'cursor-pointer hover:brightness-110'
+                    }`}
                   >
-                    {showLogo && (
-                      <CompanyLogo
-                        symbol={item.name}
-                        domain={item.domain}
-                        size={logoSize}
-                        className={showTicker ? 'mb-1' : ''}
-                      />
-                    )}
-                    {showTicker && (
-                      <span
-                        className={`max-w-full truncate font-bold leading-tight text-white drop-shadow-sm ${
-                          isXL ? 'text-sm' : isMedium ? 'text-xs' : 'text-[10px]'
-                        }`}
-                      >
-                        {item.name}
-                      </span>
-                    )}
-                    {showPct && (
-                      <span
-                        className={`mt-0.5 max-w-full truncate font-semibold leading-tight text-white/95 tabular-nums ${
-                          isXL ? 'text-xs' : 'text-[10px]'
-                        }`}
-                      >
-                        {item.isCash ? `${item.weight.toFixed(1)}%` : formatPct(activePct)}
-                      </span>
-                    )}
-                    {showWeight && !item.isCash && (
-                      <span className="mt-0.5 max-w-full truncate text-[10px] font-medium text-white/75 tabular-nums">
-                        {item.weight.toFixed(1)}%
-                      </span>
-                    )}
+                    <CompanyLogo symbol={item.name} domain={item.domain} size={24} className="mb-1" />
+                    <span className="max-w-full truncate text-xs font-bold leading-tight text-white">
+                      {item.name}
+                    </span>
+                    <span className="mt-0.5 text-[11px] font-semibold leading-tight text-white/95 tabular-nums">
+                      {item.isCash ? `${item.weight.toFixed(1)}%` : formatPct(activePct)}
+                    </span>
+                    <span className="mt-0.5 text-[10px] font-medium text-white/75 tabular-nums">
+                      {item.weight.toFixed(1)}%
+                    </span>
                   </button>
-                </div>
-              )
-            })}
+                )
+              })}
+            </div>
+          ) : (
+            /* Proportional Treemap */
+            <div
+              ref={containerRef}
+              onMouseMove={handleMouseMove}
+              onMouseLeave={() => {
+                setHoveredId(null)
+                setCursorPos(null)
+              }}
+              style={{ height: `${treemapHeight}px` }}
+              className="relative mt-4 w-full overflow-hidden rounded-md border border-[#26292e] bg-[#0a0c0e]"
+            >
+              {boxes.map(({ item, x, y, w, h }) => {
+                const activePct = metric === 'day' ? item.dayPct : item.totalPct
+                const theme = getTileTheme(activePct, metric, item.isCash)
+                const isHovered = hoveredId === item.id
 
-            {/* High-contrast Robinhood dark tooltip with company logo */}
-            {hoveredItem && cursorPos && (
-              <div
-                style={tooltipStyle}
-                className="pointer-events-none absolute z-20 hidden rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl sm:block"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <CompanyLogo
-                      symbol={hoveredItem.name}
-                      domain={hoveredItem.domain}
-                      size={22}
-                    />
-                    <span className="font-bold text-white">{hoveredItem.name}</span>
+                const isXL = w >= 120 && h >= 96
+                const isMedium = w >= 70 && h >= 64
+                const showLogo = !item.isCash && w >= 42 && h >= 44
+                const showTicker = w >= 28 && h >= 18
+                const showPct = w >= 48 && h >= 54
+                const showWeight = w >= 88 && h >= 86
+                const logoSize = isXL ? 30 : isMedium ? 22 : 16
+
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      left: `${x}px`,
+                      top: `${y}px`,
+                      width: `${w}px`,
+                      height: `${h}px`,
+                    }}
+                    className="absolute p-[1.5px]"
+                  >
+                    <button
+                      type="button"
+                      disabled={item.isCash}
+                      onMouseEnter={() => setHoveredId(item.id)}
+                      onFocus={() => setHoveredId(item.id)}
+                      onBlur={() => setHoveredId(null)}
+                      onClick={() => !item.isCash && onSelectSymbol(item.name)}
+                      style={{
+                        backgroundColor: theme.bg,
+                        borderColor: isHovered ? '#ffffff' : theme.border,
+                      }}
+                      className={`flex h-full w-full flex-col items-center justify-center overflow-hidden rounded-[4px] border px-0.5 text-center transition duration-150 ${
+                        item.isCash ? 'cursor-default' : 'cursor-pointer'
+                      } ${isHovered ? 'brightness-125' : 'hover:brightness-110'}`}
+                    >
+                      {showLogo && (
+                        <CompanyLogo
+                          symbol={item.name}
+                          domain={item.domain}
+                          size={logoSize}
+                          className="mb-0.5"
+                        />
+                      )}
+                      {showTicker && (
+                        <span
+                          className={`max-w-full truncate font-bold leading-tight text-white drop-shadow-sm ${
+                            isXL ? 'text-sm' : isMedium ? 'text-xs' : 'text-[10px]'
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                      )}
+                      {showPct && (
+                        <span
+                          className={`mt-0.5 max-w-full truncate font-semibold leading-tight text-white/95 tabular-nums ${
+                            isXL ? 'text-xs' : 'text-[10px]'
+                          }`}
+                        >
+                          {item.isCash ? `${item.weight.toFixed(1)}%` : formatPct(activePct)}
+                        </span>
+                      )}
+                      {showWeight && !item.isCash && (
+                        <span className="mt-0.5 max-w-full truncate text-[10px] font-medium text-white/75 tabular-nums">
+                          {item.weight.toFixed(1)}%
+                        </span>
+                      )}
+                    </button>
                   </div>
-                  <span className="shrink-0 rounded bg-[#26292e] px-1.5 py-0.5 text-[11px] font-semibold text-[#d4d8dd] tabular-nums">
-                    {hoveredItem.weight.toFixed(1)}%
-                  </span>
-                </div>
-                <div className="mt-1 truncate text-[11px] text-[#9ba3ab]">
-                  {hoveredItem.label}
-                </div>
+                )
+              })}
 
-                <div className="mt-2 space-y-1 border-t border-[#26292e] pt-2 tabular-nums">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[#8c939a]">Valor</span>
-                    <span className="font-semibold text-white">
-                      {formatCurrency(hoveredItem.value, currency)}
+              {/* High-contrast Robinhood dark tooltip with company logo */}
+              {hoveredItem && cursorPos && (
+                <div
+                  style={tooltipStyle}
+                  className="pointer-events-none absolute z-20 hidden rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl sm:block"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CompanyLogo
+                        symbol={hoveredItem.name}
+                        domain={hoveredItem.domain}
+                        size={22}
+                      />
+                      <span className="font-bold text-white">{hoveredItem.name}</span>
+                    </div>
+                    <span className="shrink-0 rounded bg-[#26292e] px-1.5 py-0.5 text-[11px] font-semibold text-[#d4d8dd] tabular-nums">
+                      {hoveredItem.weight.toFixed(1)}%
                     </span>
                   </div>
-                  {!hoveredItem.isCash && (
-                    <>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[#8c939a]">Hoy</span>
-                        <span
-                          className="font-semibold"
-                          style={{ color: hoveredItem.dayPct >= 0 ? '#00C805' : '#FF5000' }}
-                        >
-                          {formatPct(hoveredItem.dayPct)} (
-                          {formatSignedCurrency(hoveredItem.dayPnl, currency)})
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[#8c939a]">Total</span>
-                        <span
-                          className="font-semibold"
-                          style={{ color: hoveredItem.totalPct >= 0 ? '#00C805' : '#FF5000' }}
-                        >
-                          {formatPct(hoveredItem.totalPct)} (
-                          {formatSignedCurrency(hoveredItem.totalPnl, currency)})
-                        </span>
-                      </div>
-                    </>
-                  )}
+                  <div className="mt-1 truncate text-[11px] text-[#9ba3ab]">
+                    {hoveredItem.label}
+                  </div>
+
+                  <div className="mt-2 space-y-1 border-t border-[#26292e] pt-2 tabular-nums">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#8c939a]">Valor</span>
+                      <span className="font-semibold text-white">
+                        {formatCurrency(hoveredItem.value, currency)}
+                      </span>
+                    </div>
+                    {!hoveredItem.isCash && (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8c939a]">Hoy</span>
+                          <span
+                            className="font-semibold"
+                            style={{ color: hoveredItem.dayPct >= 0 ? '#00C805' : '#FF5000' }}
+                          >
+                            {formatPct(hoveredItem.dayPct)} (
+                            {formatSignedCurrency(hoveredItem.dayPnl, currency)})
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8c939a]">Total</span>
+                          <span
+                            className="font-semibold"
+                            style={{ color: hoveredItem.totalPct >= 0 ? '#00C805' : '#FF5000' }}
+                          >
+                            {formatPct(hoveredItem.totalPct)} (
+                            {formatSignedCurrency(hoveredItem.totalPnl, currency)})
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           {/* Minimal color legend */}
           <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[#8c939a] tabular-nums">

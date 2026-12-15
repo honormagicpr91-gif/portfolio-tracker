@@ -35,6 +35,15 @@ interface EnrichedPoint {
   sells: Transaction[]
 }
 
+interface LotPerformance {
+  tx: Transaction
+  investedDisplay: number
+  currentValDisplay: number
+  pnlDisplay: number
+  pnlPct: number
+  unitPriceDisplay: number
+}
+
 interface Props {
   symbol: string
   initialName?: string
@@ -74,6 +83,7 @@ interface CustomTooltipProps {
   benchmarkLabel: string
   currency: string
   accentColor: string
+  lotMap: Map<number, LotPerformance>
 }
 
 const AssetChartTooltip: React.FC<CustomTooltipProps> = ({
@@ -83,6 +93,7 @@ const AssetChartTooltip: React.FC<CustomTooltipProps> = ({
   benchmarkLabel,
   currency,
   accentColor,
+  lotMap,
 }) => {
   if (!active || !payload || payload.length === 0) return null
   const pt = payload[0]?.payload
@@ -91,7 +102,7 @@ const AssetChartTooltip: React.FC<CustomTooltipProps> = ({
   const trades = [...pt.buys, ...pt.sells]
 
   return (
-    <div className="min-w-[205px] rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl">
+    <div className="min-w-[215px] rounded-md border border-[#3a3f47] bg-[#121417]/95 p-3 text-xs text-white shadow-2xl">
       <div className="text-[11px] font-medium text-[#8c939a]">{formatScrubDate(pt.ts)}</div>
       <div className="mt-2 space-y-1 tabular-nums">
         <div className="flex items-center justify-between gap-4">
@@ -121,6 +132,7 @@ const AssetChartTooltip: React.FC<CustomTooltipProps> = ({
         <div className="mt-2.5 space-y-1.5 border-t border-[#26292e] pt-2">
           {trades.map((tx) => {
             const isBuy = tx.type === 'BUY'
+            const lot = isBuy ? lotMap.get(tx.id) : undefined
             return (
               <div
                 key={tx.id}
@@ -128,21 +140,35 @@ const AssetChartTooltip: React.FC<CustomTooltipProps> = ({
                   borderColor: isBuy ? 'rgba(0,200,5,0.35)' : 'rgba(255,80,0,0.35)',
                   backgroundColor: isBuy ? 'rgba(0,200,5,0.1)' : 'rgba(255,80,0,0.1)',
                 }}
-                className="flex items-center justify-between gap-2 rounded border px-2 py-1"
+                className="rounded border px-2 py-1.5"
               >
-                <span
-                  style={{ color: isBuy ? '#00C805' : '#FF5000' }}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold"
-                >
+                <div className="flex items-center justify-between gap-2">
                   <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: isBuy ? '#00C805' : '#FF5000' }}
-                  />
-                  {isBuy ? 'COMPRA' : 'VENTA'}
-                </span>
-                <span className="text-[11px] text-white tabular-nums">
-                  {formatShares(tx.shares)} × {formatCurrency(tx.price, tx.currency || 'USD')}
-                </span>
+                    style={{ color: isBuy ? '#00C805' : '#FF5000' }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold"
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: isBuy ? '#00C805' : '#FF5000' }}
+                    />
+                    {isBuy ? 'COMPRA' : 'VENTA'}
+                  </span>
+                  <span className="text-[11px] text-white tabular-nums">
+                    {formatShares(tx.shares)} ×{' '}
+                    {formatCurrency(lot ? lot.unitPriceDisplay : tx.price, currency)}
+                  </span>
+                </div>
+                {lot && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] tabular-nums">
+                    <span className="text-[#9ba3ab]">Rendimiento hoy:</span>
+                    <span
+                      className="font-bold"
+                      style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                    >
+                      {formatSignedCurrency(lot.pnlDisplay, currency)} ({formatPct(lot.pnlPct)})
+                    </span>
+                  </div>
+                )}
               </div>
             )
           })}
@@ -168,6 +194,7 @@ export const AssetDetailModal: React.FC<Props> = ({
   const [showTradeDots, setShowTradeDots] = useState(true)
   const [showBenchmark, setShowBenchmark] = useState(true)
   const [hoveredPoint, setHoveredPoint] = useState<EnrichedPoint | null>(null)
+  const [selectedTxId, setSelectedTxId] = useState<number | null>(null)
   const [comparing, setComparing] = useState(false)
   const [comparedDone, setComparedDone] = useState(false)
 
@@ -284,6 +311,70 @@ export const AssetDetailModal: React.FC<Props> = ({
       ? ((liveQuotePrice - quotePrevClose) / quotePrevClose) * 100
       : last?.asset_pct ?? 0)
 
+  // Compute per-purchase (BUY lot) performance cleanly in USD and display currency
+  const { lotPerformances, lotMap, bestBuyId, maxAbsLotPct } = useMemo(() => {
+    const rawQuoteUsd = detail?.quote?.price
+    const fxRate =
+      position && rawQuoteUsd && rawQuoteUsd > 0 ? position.current_price / rawQuoteUsd : 1
+    const currentUsd =
+      rawQuoteUsd && rawQuoteUsd > 0
+        ? rawQuoteUsd
+        : fxRate > 0 && liveQuotePrice > 0
+          ? liveQuotePrice / fxRate
+          : 0
+
+    const buys = (detail?.transactions ?? []).filter((t) => t.type === 'BUY' && t.shares > 0)
+    const lots: LotPerformance[] = []
+    const map = new Map<number, LotPerformance>()
+
+    let bestId: number | null = null
+    let bestPct = -Infinity
+    let maxAbs = 10
+
+    for (const tx of buys) {
+      const investedUsd = tx.shares * tx.price + (tx.fee || 0)
+      const currentValUsd = tx.shares * currentUsd
+      const pnlUsd = currentValUsd - investedUsd
+      const pnlPct = investedUsd > 1e-9 ? (pnlUsd / investedUsd) * 100 : 0
+
+      const lot: LotPerformance = {
+        tx,
+        investedDisplay: investedUsd * fxRate,
+        currentValDisplay: currentValUsd * fxRate,
+        pnlDisplay: pnlUsd * fxRate,
+        pnlPct,
+        unitPriceDisplay: tx.price * fxRate,
+      }
+      lots.push(lot)
+      map.set(tx.id, lot)
+
+      if (pnlPct > bestPct) {
+        bestPct = pnlPct
+        bestId = tx.id
+      }
+      if (Math.abs(pnlPct) > maxAbs) {
+        maxAbs = Math.abs(pnlPct)
+      }
+    }
+
+    return {
+      lotPerformances: lots,
+      lotMap: map,
+      bestBuyId: lots.length >= 2 ? bestId : null,
+      maxAbsLotPct: maxAbs,
+    }
+  }, [detail, position, liveQuotePrice])
+
+  const selectedLot = selectedTxId !== null ? lotMap.get(selectedTxId) ?? null : null
+
+  // Compute reference line Y (% relative to series[0].price) when user clicks a specific purchase
+  const selectedEntryPct = useMemo<number | null>(() => {
+    if (!selectedLot || enrichedSeries.length === 0) return null
+    const basePrice = enrichedSeries[0]?.price
+    if (!basePrice || basePrice <= 0) return null
+    return ((selectedLot.unitPriceDisplay / basePrice) - 1) * 100
+  }, [selectedLot, enrichedSeries])
+
   const displayedPrice = hoveredPoint ? hoveredPoint.price : liveQuotePrice
   const displayedPct = hoveredPoint
     ? hoveredPoint.asset_pct
@@ -313,11 +404,14 @@ export const AssetDetailModal: React.FC<Props> = ({
       vals.push(p.asset_pct)
       if (showBenchmark && p.benchmark_pct !== null) vals.push(p.benchmark_pct)
     }
+    if (selectedEntryPct !== null && Number.isFinite(selectedEntryPct)) {
+      vals.push(selectedEntryPct)
+    }
     const min = Math.min(0, ...vals)
     const max = Math.max(0, ...vals)
     const pad = Math.max((max - min) * 0.14, 1.5)
     return [min - pad, max + pad]
-  }, [enrichedSeries, showBenchmark])
+  }, [enrichedSeries, showBenchmark, selectedEntryPct])
 
   const renderTradeDot = (dotProps: {
     cx?: number
@@ -339,11 +433,23 @@ export const AssetDetailModal: React.FC<Props> = ({
     const hasBuy = payload.buys.length > 0
     const hasSell = payload.sells.length > 0
     const both = hasBuy && hasSell
+    const isBuySelected =
+      selectedTxId !== null && payload.buys.some((tx) => tx.id === selectedTxId)
 
     return (
       <g key={`tx-marker-${index}`} style={{ pointerEvents: 'none' }}>
         {hasBuy && (
           <g>
+            {isBuySelected && (
+              <circle
+                cx={both ? cx - 4.5 : cx}
+                cy={cy}
+                r={9}
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth={1.8}
+              />
+            )}
             <circle cx={both ? cx - 4.5 : cx} cy={cy} r={5} fill="#00C805" opacity={0.8}>
               <animate
                 attributeName="r"
@@ -361,9 +467,9 @@ export const AssetDetailModal: React.FC<Props> = ({
             <circle
               cx={both ? cx - 4.5 : cx}
               cy={cy}
-              r={4.2}
+              r={isBuySelected ? 5.2 : 4.2}
               fill="#00C805"
-              stroke="#000000"
+              stroke={isBuySelected ? '#ffffff' : '#000000'}
               strokeWidth={1.6}
             >
               <animate
@@ -500,6 +606,29 @@ export const AssetDetailModal: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Selected lot banner */}
+        {selectedLot && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#00C805]/35 bg-[#00C805]/10 px-3 py-2 text-xs tabular-nums">
+            <div className="text-white">
+              Entrada del <strong>{formatScrubDate(selectedLot.tx.date)}</strong> a{' '}
+              <strong>{formatCurrency(selectedLot.unitPriceDisplay, currency)}</strong> → Hoy:{' '}
+              <strong
+                style={{ color: selectedLot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+              >
+                {formatSignedCurrency(selectedLot.pnlDisplay, currency)} (
+                {formatPct(selectedLot.pnlPct)})
+              </strong>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedTxId(null)}
+              className="text-[11px] font-semibold text-[#9ba3ab] hover:text-white"
+            >
+              Quitar línea
+            </button>
+          </div>
+        )}
+
         {/* Gridless Robinhood Stock Chart with Pulsing Buy/Sell Dots */}
         <div className="mt-4 h-56 w-full sm:mt-5 sm:h-64">
           {loading ? (
@@ -524,6 +653,14 @@ export const AssetDetailModal: React.FC<Props> = ({
                 <XAxis dataKey="ts" hide />
                 <YAxis domain={yDomain} hide />
                 <ReferenceLine y={0} stroke="#434950" strokeDasharray="2 4" />
+                {selectedEntryPct !== null && (
+                  <ReferenceLine
+                    y={selectedEntryPct}
+                    stroke="#00C805"
+                    strokeDasharray="4 3"
+                    strokeWidth={1.3}
+                  />
+                )}
                 <Tooltip
                   cursor={{ stroke: '#525860', strokeWidth: 1 }}
                   content={
@@ -532,6 +669,7 @@ export const AssetDetailModal: React.FC<Props> = ({
                       benchmarkLabel={benchmarkLabel}
                       currency={currency}
                       accentColor={accentColor}
+                      lotMap={lotMap}
                     />
                   }
                 />
@@ -643,9 +781,9 @@ export const AssetDetailModal: React.FC<Props> = ({
 
         {/* Classic Robinhood "Your Position" Box (only if owned) */}
         {position && (
-          <div className="mt-6 rounded-md border border-[#26292e] bg-[#121417] p-5">
+          <div className="mt-6 rounded-md border border-[#26292e] bg-[#121417] p-4 sm:p-5">
             <div className="text-[14px] font-bold text-white">Tu posición en {position.symbol}</div>
-            <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4 tabular-nums">
+            <div className="mt-3.5 grid grid-cols-2 gap-4 sm:grid-cols-4 tabular-nums">
               <div>
                 <div className="text-xs text-[#8c939a]">Títulos</div>
                 <div className="mt-1 text-base font-bold text-white">
@@ -686,51 +824,224 @@ export const AssetDetailModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Flat History Table (if there are any transactions for this symbol) */}
+        {/* Per-Purchase Performance + Transaction History */}
         {(detail?.transactions?.length ?? 0) > 0 && (
           <div className="mt-6">
-            <h3 className="text-[15px] font-bold text-white">Historial en {symbol}</h3>
-            <div className="mt-2.5 overflow-x-auto">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-[15px] font-bold text-white">
+                  Rendimiento por operación en {symbol}
+                </h3>
+                {lotPerformances.length > 0 && (
+                  <p className="mt-0.5 text-[11px] text-[#8c939a]">
+                    Toca cualquier compra para marcar su precio de entrada en la gráfica
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Mobile Cards (< sm) */}
+            <div className="mt-3 space-y-2 sm:hidden">
+              {(detail?.transactions ?? []).map((tx) => {
+                const isBuy = tx.type === 'BUY'
+                const isSell = tx.type === 'SELL'
+                const lot = isBuy ? lotMap.get(tx.id) : undefined
+                const isSelected = selectedTxId === tx.id
+                const isBest = bestBuyId === tx.id
+                const barWidth = lot
+                  ? Math.min(100, Math.max(8, (Math.abs(lot.pnlPct) / maxAbsLotPct) * 100))
+                  : 0
+
+                return (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    disabled={!isBuy}
+                    onClick={() => isBuy && setSelectedTxId((prev) => (prev === tx.id ? null : tx.id))}
+                    className={`w-full rounded-md border p-3 text-left transition disabled:cursor-default ${
+                      isSelected
+                        ? 'border-[#00C805] bg-[#00C805]/10'
+                        : 'border-[#26292e] bg-[#121417]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            style={{
+                              color: isBuy ? '#00C805' : isSell ? '#FF5000' : '#60a5fa',
+                            }}
+                            className="text-xs font-bold"
+                          >
+                            {isBuy ? 'COMPRA' : isSell ? 'VENTA' : tx.type}
+                          </span>
+                          <span className="text-xs text-[#8c939a] tabular-nums">{tx.date}</span>
+                          {isBest && (
+                            <span className="rounded bg-[#00C805]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00C805]">
+                              Mejor entrada
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-xs text-[#d4d8dd] tabular-nums">
+                          {tx.shares > 0
+                            ? `${formatShares(tx.shares)} tít. @ ${formatCurrency(
+                                lot ? lot.unitPriceDisplay : tx.price,
+                                currency
+                              )}`
+                            : formatCurrency(tx.price, currency)}
+                        </div>
+                      </div>
+
+                      {lot && (
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div
+                            className="text-sm font-bold"
+                            style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                          >
+                            {formatPct(lot.pnlPct)}
+                          </div>
+                          <div
+                            className="text-[11px] font-semibold"
+                            style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                          >
+                            {formatSignedCurrency(lot.pnlDisplay, currency)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {lot && (
+                      <div className="mt-2.5 border-t border-[#1e2125] pt-2">
+                        <div className="flex items-center justify-between text-[11px] text-[#8c939a] tabular-nums">
+                          <span>
+                            Invertido:{' '}
+                            <strong className="text-[#d4d8dd]">
+                              {formatCurrency(lot.investedDisplay, currency)}
+                            </strong>
+                          </span>
+                          <span>
+                            Hoy:{' '}
+                            <strong className="text-white">
+                              {formatCurrency(lot.currentValDisplay, currency)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[#26292e]">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${barWidth}%`,
+                              backgroundColor: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Desktop Table (>= sm) */}
+            <div className="mt-2.5 hidden overflow-x-auto sm:block">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#26292e] text-[11px] uppercase tracking-wider text-[#8c939a]">
                   <tr>
                     <th className="pb-2.5 font-semibold">Fecha</th>
                     <th className="pb-2.5 font-semibold">Tipo</th>
                     <th className="pb-2.5 text-right font-semibold">Títulos</th>
-                    <th className="pb-2.5 text-right font-semibold">Precio / Monto</th>
-                    <th className="pb-2.5 pl-4 font-semibold">Notas</th>
+                    <th className="pb-2.5 text-right font-semibold">Entrada</th>
+                    <th className="pb-2.5 text-right font-semibold">Invertido</th>
+                    <th className="pb-2.5 text-right font-semibold">Valor hoy</th>
+                    <th className="pb-2.5 text-right font-semibold">Rendimiento</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1e2125]">
                   {(detail?.transactions ?? []).map((tx) => {
                     const isBuy = tx.type === 'BUY'
                     const isSell = tx.type === 'SELL'
+                    const lot = isBuy ? lotMap.get(tx.id) : undefined
+                    const isSelected = selectedTxId === tx.id
+                    const isBest = bestBuyId === tx.id
+                    const barWidth = lot
+                      ? Math.min(100, Math.max(8, (Math.abs(lot.pnlPct) / maxAbsLotPct) * 100))
+                      : 0
+
                     return (
-                      <tr key={tx.id} className="hover:bg-[#121417]">
+                      <tr
+                        key={tx.id}
+                        onClick={() =>
+                          isBuy && setSelectedTxId((prev) => (prev === tx.id ? null : tx.id))
+                        }
+                        className={`transition ${isBuy ? 'cursor-pointer' : ''} ${
+                          isSelected ? 'bg-[#00C805]/10' : 'hover:bg-[#121417]'
+                        }`}
+                      >
                         <td className="py-3 text-[#d4d8dd] tabular-nums">{tx.date}</td>
                         <td className="py-3">
-                          <span
-                            style={{
-                              color: isBuy ? '#00C805' : isSell ? '#FF5000' : '#60a5fa',
-                            }}
-                            className="inline-flex items-center gap-1.5 font-bold"
-                          >
+                          <div className="flex items-center gap-1.5">
                             <span
-                              className="h-1.5 w-1.5 rounded-full"
                               style={{
-                                backgroundColor: isBuy ? '#00C805' : isSell ? '#FF5000' : '#60a5fa',
+                                color: isBuy ? '#00C805' : isSell ? '#FF5000' : '#60a5fa',
                               }}
-                            />
-                            {isBuy ? 'COMPRA' : isSell ? 'VENTA' : tx.type}
-                          </span>
+                              className="inline-flex items-center gap-1.5 font-bold"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{
+                                  backgroundColor: isBuy
+                                    ? '#00C805'
+                                    : isSell
+                                      ? '#FF5000'
+                                      : '#60a5fa',
+                                }}
+                              />
+                              {isBuy ? 'COMPRA' : isSell ? 'VENTA' : tx.type}
+                            </span>
+                            {isBest && (
+                              <span className="rounded bg-[#00C805]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00C805]">
+                                Mejor
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 text-right text-[#d4d8dd] tabular-nums">
                           {tx.shares > 0 ? formatShares(tx.shares) : '—'}
                         </td>
-                        <td className="py-3 text-right font-semibold text-white tabular-nums">
-                          {formatCurrency(tx.price, tx.currency || 'USD')}
+                        <td className="py-3 text-right font-medium text-white tabular-nums">
+                          {formatCurrency(lot ? lot.unitPriceDisplay : tx.price, currency)}
                         </td>
-                        <td className="py-3 pl-4 text-[#8c939a]">{tx.notes || '—'}</td>
+                        <td className="py-3 text-right text-[#9ba3ab] tabular-nums">
+                          {lot ? formatCurrency(lot.investedDisplay, currency) : '—'}
+                        </td>
+                        <td className="py-3 text-right font-semibold text-white tabular-nums">
+                          {lot ? formatCurrency(lot.currentValDisplay, currency) : '—'}
+                        </td>
+                        <td className="py-3 text-right tabular-nums">
+                          {lot ? (
+                            <div className="inline-flex flex-col items-end">
+                              <span
+                                className="font-bold"
+                                style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                              >
+                                {formatSignedCurrency(lot.pnlDisplay, currency)} (
+                                {formatPct(lot.pnlPct)})
+                              </span>
+                              <div className="mt-1 h-1 w-20 overflow-hidden rounded-full bg-[#26292e]">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${barWidth}%`,
+                                    backgroundColor:
+                                      lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000',
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[#6c737a]">—</span>
+                          )}
+                        </td>
                       </tr>
                     )
                   })}
