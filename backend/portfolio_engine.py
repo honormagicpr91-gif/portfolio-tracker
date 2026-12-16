@@ -79,6 +79,69 @@ def _lookup_history_close_near(
     return best_close
 
 
+def normalize_histories_for_splits(
+    histories: dict[str, list[dict[str, Any]]] | None,
+    splits_by_symbol: dict[str, list[dict[str, Any]]] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """
+    Detect and repair historical price series where Yahoo returned unadjusted pre-split bars
+    (e.g. an overnight -80% cliff on a 5:1 OTC ADR split like HESAY on 2026-12-14).
+
+    Uses a strict log-ratio continuity check at each split boundary so already-adjusted series
+    (like BKNG 25:1) are never double-adjusted.
+    """
+    if not histories:
+        return {}
+    if not splits_by_symbol:
+        return histories
+
+    normalized: dict[str, list[dict[str, Any]]] = {}
+    for sym, pts in histories.items():
+        sym_splits = sorted(
+            [
+                s
+                for s in (splits_by_symbol.get(sym) or [])
+                if s.get("date") and float(s.get("ratio", 1.0)) > 0
+            ],
+            key=lambda s: str(s["date"])[:10],
+            reverse=True,
+        )
+        if not sym_splits or not pts:
+            normalized[sym] = pts
+            continue
+
+        out = [dict(p) for p in pts]
+        for s in sym_splits:
+            ratio = float(s["ratio"])
+            if 0.85 < ratio < 1.2:
+                continue
+            split_date = str(s["date"])[:10]
+            before_vals = [
+                float(p["close"])
+                for p in out
+                if str(p.get("ts", ""))[:10] < split_date and p.get("close") and float(p["close"]) > 0
+            ]
+            after_vals = [
+                float(p["close"])
+                for p in out
+                if str(p.get("ts", ""))[:10] >= split_date and p.get("close") and float(p["close"]) > 0
+            ]
+            if not before_vals or not after_vals:
+                continue
+            c_before = before_vals[-1]
+            c_after = after_vals[0]
+            err_raw = abs(math.log(c_before / c_after))
+            err_adj = abs(math.log((c_before / ratio) / c_after))
+            if err_adj < err_raw * 0.5:
+                for p in out:
+                    if str(p.get("ts", ""))[:10] < split_date and p.get("close") is not None:
+                        p["close"] = round(float(p["close"]) / ratio, 4)
+
+        normalized[sym] = out
+
+    return normalized
+
+
 def adjust_transactions_for_splits(
     transactions: list[dict[str, Any]],
     splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
@@ -400,6 +463,7 @@ def compute_performance_series(
       1) Value previous holdings at today's USD prices (+ today's dividends) -> exact daily TWR step.
       2) Apply today's BUY/SELL flows -> update holdings and prev_val cleanly with zero flow distortion.
     """
+    histories = normalize_histories_for_splits(histories, splits_by_symbol)
     adjusted_txs, _ = adjust_transactions_for_splits(
         transactions=transactions,
         splits_by_symbol=splits_by_symbol,

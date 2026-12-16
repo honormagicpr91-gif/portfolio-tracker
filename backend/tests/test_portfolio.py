@@ -269,3 +269,44 @@ def test_twr_missing_bar_dividends_and_total_pnl_invariance() -> None:
     #   Sell 5 AAA @ 110 realizes +50; remaining unrealized +50; div +21 -> total_pnl = +121!
     assert series[2]["portfolio_pct"] == pytest.approx(11.1, abs=0.05)
     assert series[2]["total_pnl"] == pytest.approx(121.0, abs=0.05)
+
+
+def test_unadjusted_split_history_cliff_is_repaired_without_touching_adjusted_splits() -> None:
+    txs = [
+        {"id": 1, "date": "2026-03-13", "type": "BUY", "symbol": "HESAY", "shares": 1.0, "price": 130.0, "fee": 0, "currency": "USD"},
+        {"id": 2, "date": "2026-03-13", "type": "BUY", "symbol": "BKNG", "shares": 1.0, "price": 168.0, "fee": 0, "currency": "USD"},
+    ]
+    histories = {
+        # HESAY has an unadjusted -80% Yahoo cliff on 2026-12-14 (5:1 split)
+        "HESAY": [
+            {"ts": "2026-03-13", "close": 130.0},
+            {"ts": "2026-12-11", "close": 132.30},
+            {"ts": "2026-12-14", "close": 26.15},
+        ],
+        # BKNG is already split-adjusted by Yahoo (25:1 split on 2026-04-06)
+        "BKNG": [
+            {"ts": "2026-03-13", "close": 168.0},
+            {"ts": "2026-12-11", "close": 168.0},
+            {"ts": "2026-12-14", "close": 168.0},
+        ],
+        "^GSPC": [
+            {"ts": "2026-03-13", "close": 5000.0},
+            {"ts": "2026-12-11", "close": 5000.0},
+            {"ts": "2026-12-14", "close": 5000.0},
+        ],
+    }
+    splits = {
+        "HESAY": [{"date": "2026-12-14", "ratio": 5.0, "label": "5:1"}],
+        "BKNG": [{"date": "2026-04-06", "ratio": 25.0, "label": "25:1"}],
+    }
+    quotes = {
+        "HESAY": {"price": 26.15, "currency": "USD"},
+        "BKNG": {"price": 168.0, "currency": "USD"},
+    }
+    perf = portfolio_engine.compute_performance_series(
+        txs, histories, ["^GSPC"], timeframe="ALL", splits_by_symbol=splits, quotes=quotes
+    )
+    # HESAY real move: 130 -> 130.75 (+0.58%) [26.15 * 5 = 130.75]; BKNG flat (168 -> 168)
+    # Portfolio total: 298 -> 298.75 (+0.25%), NEVER a fake -35% crash!
+    assert perf["metrics"]["portfolio_return_pct"] == pytest.approx(0.25, abs=0.15)
+    assert perf["metrics"]["max_drawdown_pct"] > -2.0

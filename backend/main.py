@@ -373,6 +373,7 @@ def get_asset_detail(
     first_tx_date = min(trade_dates) if trade_dates else None
     histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe, start_date=first_tx_date)
     splits = market_data.get_splits([clean_sym])
+    histories = portfolio_engine.normalize_histories_for_splits(histories, splits)
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
     adjusted_txs, applied_splits = portfolio_engine.adjust_transactions_for_splits(
         transactions=txs,
