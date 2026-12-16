@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BarChart2,
+  Bell,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -19,7 +21,9 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './api'
+import { AlertsModal } from './components/AlertsModal'
 import { AllocationChart } from './components/AllocationChart'
+import { AnalyticsPanel } from './components/AnalyticsPanel'
 import { AssetDetailModal } from './components/AssetDetailModal'
 import { AuthScreen } from './components/AuthScreen'
 import { ImportModal } from './components/ImportModal'
@@ -29,12 +33,14 @@ import { SettingsModal } from './components/SettingsModal'
 import { TransactionModal, TransactionsPanel } from './components/TransactionsPanel'
 import { WorldExposureMap } from './components/WorldExposureMap'
 import type {
+  AnalyticsResponse,
   AuthStatusResponse,
   AuthUser,
   BenchmarkItem,
   PerformanceResponse,
   PortfolioItem,
   PortfolioResponse,
+  PriceAlert,
   SearchResult,
   Settings,
   Timeframe,
@@ -42,7 +48,7 @@ import type {
 } from './types'
 import { formatCurrency, formatPct, formatSignedCurrency } from './utils/format'
 
-type Tab = 'overview' | 'positions' | 'transactions'
+type Tab = 'overview' | 'positions' | 'analytics' | 'transactions'
 
 function RobinhoodFeatherIcon({ color }: { color: string }) {
   return (
@@ -79,6 +85,11 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview')
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
   const [performance, setPerformance] = useState<PerformanceResponse | null>(null)
+  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null)
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false)
+  const [alerts, setAlerts] = useState<PriceAlert[]>([])
+  const [alertsModalOpen, setAlertsModalOpen] = useState(false)
+  const [alertPreset, setAlertPreset] = useState<{ symbol: string; currentPrice?: number } | null>(null)
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [benchmarks, setBenchmarks] = useState<BenchmarkItem[]>([])
   const [settings, setSettings] = useState<Settings>({
@@ -86,6 +97,7 @@ export default function App() {
     default_benchmark: '^GSPC',
     refresh_interval_sec: '30',
     finnhub_api_key: '',
+    ntfy_topic: '',
   })
 
   const [timeframe, setTimeframe] = useState<Timeframe>('1Y')
@@ -157,6 +169,39 @@ export default function App() {
     }
   }, [currentUser, loadPortfolios])
 
+  const loadAlerts = useCallback(async () => {
+    if (!currentUser) return
+    try {
+      const list = await api.listAlerts()
+      setAlerts(list)
+      if ('Notification' in window && Notification.permission === 'granted') {
+        for (const a of list) {
+          if (a.newly_triggered) {
+            const arrow = a.direction === 'above' ? 'subió a' : 'bajó a'
+            new Notification(`Alerta de precio: ${a.symbol}`, {
+              body: `${a.symbol} ${arrow} ${a.triggered_price ?? a.target_price}${a.note ? ` · ${a.note}` : ''}`,
+            })
+          }
+        }
+      }
+    } catch {
+      // handled gracefully
+    }
+  }, [currentUser])
+
+  const loadAnalytics = useCallback(async () => {
+    if (!currentUser || !activePortfolioId) return
+    setLoadingAnalytics(true)
+    try {
+      const res = await api.getAnalytics(activePortfolioId)
+      setAnalytics(res)
+    } catch {
+      // handled gracefully
+    } finally {
+      setLoadingAnalytics(false)
+    }
+  }, [currentUser, activePortfolioId])
+
   const loadCore = useCallback(async () => {
     if (!currentUser || !activePortfolioId) return
     try {
@@ -173,12 +218,13 @@ export default function App() {
       setSettings(setRes)
       setPortfolios(listRes)
       setErrorMsg('')
+      loadAlerts()
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error conectando con el servidor')
     } finally {
       setLoadingPortfolio(false)
     }
-  }, [currentUser, activePortfolioId])
+  }, [currentUser, activePortfolioId, loadAlerts])
 
   const perfReqIdRef = useRef(0)
 
@@ -212,6 +258,16 @@ export default function App() {
       loadPerformance()
     }
   }, [currentUser, activePortfolioId, loadPerformance])
+
+  useEffect(() => {
+    if (currentUser && activePortfolioId && tab === 'analytics') {
+      loadAnalytics()
+    }
+  }, [currentUser, activePortfolioId, tab, loadAnalytics])
+
+  useEffect(() => {
+    setAnalytics(null)
+  }, [activePortfolioId])
 
   const handleSelectPortfolio = (id: number) => {
     setActivePortfolioId(id)
@@ -780,6 +836,7 @@ export default function App() {
               {[
                 { id: 'overview', label: 'Inversión' },
                 { id: 'positions', label: 'Posiciones' },
+                { id: 'analytics', label: 'Análisis' },
                 { id: 'transactions', label: 'Historial' },
               ].map((item) => {
                 const active = tab === item.id
@@ -802,6 +859,24 @@ export default function App() {
             <span className="hidden h-4 w-px bg-[#26292e] md:block" />
 
             <div className="flex items-center gap-1 sm:gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAlertPreset(null)
+                  setAlertsModalOpen(true)
+                }}
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9ba3ab] transition hover:bg-[#1a1d21] hover:text-white"
+                title="Alertas de precio objetivo"
+              >
+                <Bell className="h-4 w-4" />
+                {alerts.some((a) => a.triggered && !a.active) && (
+                  <span className="absolute right-1 top-1 flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00C805] opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#00C805]" />
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={handleManualRefresh}
@@ -1207,6 +1282,16 @@ export default function App() {
               />
             )}
 
+            {tab === 'analytics' && (
+              <AnalyticsPanel
+                analytics={analytics}
+                loading={loadingAnalytics}
+                currency={currency}
+                positions={positions}
+                onSelectSymbol={handleSelectSymbol}
+              />
+            )}
+
             {tab === 'transactions' && (
               <TransactionsPanel
                 transactions={transactions}
@@ -1315,17 +1400,39 @@ export default function App() {
             setPresetBuy({ symbol: sym, price })
             setTxModalOpen(true)
           }}
+          onSetAlert={(sym, price) => {
+            setSelectedAsset(null)
+            setAlertPreset({ symbol: sym, currentPrice: price })
+            setAlertsModalOpen(true)
+          }}
           onClose={() => setSelectedAsset(null)}
         />
       )}
+
+      {alertsModalOpen && (
+        <AlertsModal
+          alerts={alerts}
+          positions={positions}
+          currency={currency}
+          ntfyTopic={settings.ntfy_topic ?? ''}
+          preset={alertPreset}
+          onAlertsChanged={setAlerts}
+          onNtfySaved={(topic) => setSettings((prev) => ({ ...prev, ntfy_topic: topic }))}
+          onSelectSymbol={(sym) => handleSelectSymbol(sym)}
+          onClose={() => {
+            setAlertsModalOpen(false)
+            setAlertPreset(null)
+          }}
+        />
+      )}
       {/* Mobile Robinhood Bottom Tab Bar */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#1e2125] bg-black/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
-        <div className="mx-auto grid h-16 max-w-md grid-cols-4 items-center">
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#1e2125] bg-black/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        <div className="mx-auto grid h-16 max-w-md grid-cols-5 items-center">
           <button
             type="button"
             onClick={() => setTab('overview')}
             style={tab === 'overview' ? { color: accentColor } : undefined}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold ${
               tab === 'overview' ? '' : 'text-[#8c939a]'
             }`}
           >
@@ -1336,7 +1443,7 @@ export default function App() {
             type="button"
             onClick={() => setTab('positions')}
             style={tab === 'positions' ? { color: accentColor } : undefined}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold ${
               tab === 'positions' ? '' : 'text-[#8c939a]'
             }`}
           >
@@ -1345,9 +1452,20 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setTab('analytics')}
+            style={tab === 'analytics' ? { color: accentColor } : undefined}
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold ${
+              tab === 'analytics' ? '' : 'text-[#8c939a]'
+            }`}
+          >
+            <Calendar className="h-5 w-5" />
+            <span>Análisis</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('transactions')}
             style={tab === 'transactions' ? { color: accentColor } : undefined}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] font-semibold ${
               tab === 'transactions' ? '' : 'text-[#8c939a]'
             }`}
           >
@@ -1361,7 +1479,7 @@ export default function App() {
               setPresetBuy(null)
               setTxModalOpen(true)
             }}
-            className="flex flex-col items-center justify-center gap-1 text-[11px] font-bold"
+            className="flex flex-col items-center justify-center gap-1 text-[10px] font-bold"
             style={{ color: accentColor }}
           >
             <span

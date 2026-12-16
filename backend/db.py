@@ -31,10 +31,12 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "default_benchmark": "^GSPC",
     "refresh_interval_sec": "30",
     "finnhub_api_key": "",
+    "ntfy_topic": "",
 }
 
 DEFAULT_BENCHMARKS: list[dict[str, str]] = [
     {"symbol": "^GSPC", "name": "S&P 500"},
+    {"symbol": "^SP500TR", "name": "S&P 500 (c/ div)"},
     {"symbol": "^IXIC", "name": "NASDAQ Composite"},
     {"symbol": "^DJI", "name": "Dow Jones"},
     {"symbol": "^RUT", "name": "Russell 2000"},
@@ -241,6 +243,26 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS price_alerts (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    target_price DOUBLE PRECISION NOT NULL,
+                    direction TEXT NOT NULL DEFAULT 'above',
+                    note TEXT NOT NULL DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    triggered_at TEXT,
+                    triggered_price DOUBLE PRECISION,
+                    notified_at TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alerts_user ON price_alerts (user_id, active)"
+            )
         else:
             conn.execute(
                 """
@@ -334,6 +356,26 @@ def init_db() -> None:
                     updated_at TEXT NOT NULL
                 )
                 """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS price_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    target_price REAL NOT NULL,
+                    direction TEXT NOT NULL DEFAULT 'above',
+                    note TEXT NOT NULL DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    triggered_at TEXT,
+                    triggered_price REAL,
+                    notified_at TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alerts_user ON price_alerts (user_id, active)"
             )
 
             # Migrate legacy single-user settings & benchmarks into user_id = 1 if present
@@ -968,6 +1010,26 @@ def list_benchmarks(user_id: int = 1) -> list[dict[str, str]]:
                 "SELECT symbol, name FROM user_benchmarks WHERE user_id = ? ORDER BY id ASC",
                 (user_id,),
             )
+        else:
+            # Ensure existing accounts automatically receive S&P 500 Total Return (^SP500TR)
+            existing_syms = {r["symbol"] for r in rows}
+            if "^SP500TR" not in existing_syms:
+                if is_postgres():
+                    conn.execute(
+                        "INSERT INTO user_benchmarks (user_id, symbol, name) VALUES (%s, %s, %s) ON CONFLICT (user_id, symbol) DO NOTHING",
+                        (user_id, "^SP500TR", "S&P 500 (c/ div)"),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO user_benchmarks (user_id, symbol, name) VALUES (?, ?, ?)",
+                        (user_id, "^SP500TR", "S&P 500 (c/ div)"),
+                    )
+                # Place right after ^GSPC so it sits naturally beside S&P 500
+                out = [{"symbol": r["symbol"], "name": r["name"]} for r in rows]
+                gspc_idx = next((i for i, b in enumerate(out) if b["symbol"] == "^GSPC"), -1)
+                insert_pos = gspc_idx + 1 if gspc_idx >= 0 else 0
+                out.insert(insert_pos, {"symbol": "^SP500TR", "name": "S&P 500 (c/ div)"})
+                return out
         return [{"symbol": r["symbol"], "name": r["name"]} for r in rows]
 
 
@@ -1042,3 +1104,147 @@ def save_cached_company_profile(symbol: str, profile: dict[str, Any], source: st
                 """,
                 (clean_sym, payload, source, now_iso),
             )
+
+
+# ---------------------------------------------------------------------------
+# Price Target Alerts (per user)
+# ---------------------------------------------------------------------------
+
+
+def _serialize_alert(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "user_id": int(row["user_id"]),
+        "symbol": str(row["symbol"]).upper(),
+        "target_price": float(row["target_price"]),
+        "direction": str(row["direction"] or "above"),
+        "note": str(row["note"] or ""),
+        "active": bool(row["active"]),
+        "triggered": bool(row.get("triggered_at")),
+        "triggered_at": row.get("triggered_at"),
+        "triggered_price": float(row["triggered_price"]) if row.get("triggered_price") is not None else None,
+        "notified_at": row.get("notified_at"),
+        "created_at": str(row["created_at"]),
+    }
+
+
+def list_price_alerts(user_id: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = _fetchall(
+            conn,
+            "SELECT * FROM price_alerts WHERE user_id = ? ORDER BY active DESC, triggered_at DESC, id DESC",
+            (user_id,),
+        )
+        return [_serialize_alert(r) for r in rows]
+
+
+def list_all_active_price_alerts() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = _fetchall(
+            conn,
+            "SELECT * FROM price_alerts WHERE active = 1 ORDER BY id ASC",
+        )
+        return [_serialize_alert(r) for r in rows]
+
+
+def create_price_alert(
+    user_id: int,
+    symbol: str,
+    target_price: float,
+    direction: str = "above",
+    note: str = "",
+) -> dict[str, Any]:
+    clean_sym = symbol.upper().strip()
+    if not clean_sym:
+        raise ValueError("El símbolo es obligatorio")
+    target = float(target_price)
+    if target <= 0:
+        raise ValueError("El precio objetivo debe ser mayor a 0")
+    clean_dir = direction.lower().strip()
+    if clean_dir not in {"above", "below"}:
+        raise ValueError("La condición debe ser 'above' o 'below'")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        if is_postgres():
+            row = _fetchone(
+                conn,
+                """
+                INSERT INTO price_alerts (user_id, symbol, target_price, direction, note, active, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                RETURNING *
+                """,
+                (user_id, clean_sym, target, clean_dir, note.strip(), now_iso),
+            )
+            assert row is not None
+            return _serialize_alert(row)
+        cur = conn.execute(
+            """
+            INSERT INTO price_alerts (user_id, symbol, target_price, direction, note, active, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+            """,
+            (user_id, clean_sym, target, clean_dir, note.strip(), now_iso),
+        )
+        row = _fetchone(conn, "SELECT * FROM price_alerts WHERE id = ?", (cur.lastrowid,))
+        assert row is not None
+        return _serialize_alert(row)
+
+
+def mark_price_alert_triggered(
+    alert_id: int,
+    triggered_price: float,
+    mark_notified: bool = False,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        if mark_notified:
+            conn.execute(
+                _q(
+                    """
+                    UPDATE price_alerts
+                    SET active = 0, triggered_at = COALESCE(triggered_at, ?),
+                        triggered_price = COALESCE(triggered_price, ?),
+                        notified_at = COALESCE(notified_at, ?)
+                    WHERE id = ?
+                    """
+                ),
+                (now_iso, float(triggered_price), now_iso, alert_id),
+            )
+        else:
+            conn.execute(
+                _q(
+                    """
+                    UPDATE price_alerts
+                    SET active = 0, triggered_at = COALESCE(triggered_at, ?),
+                        triggered_price = COALESCE(triggered_price, ?)
+                    WHERE id = ?
+                    """
+                ),
+                (now_iso, float(triggered_price), alert_id),
+            )
+
+
+def reset_price_alert(user_id: int, alert_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        cur = conn.execute(
+            _q(
+                """
+                UPDATE price_alerts
+                SET active = 1, triggered_at = NULL, triggered_price = NULL, notified_at = NULL
+                WHERE id = ? AND user_id = ?
+                """
+            ),
+            (alert_id, user_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        row = _fetchone(conn, "SELECT * FROM price_alerts WHERE id = ? AND user_id = ?", (alert_id, user_id))
+        return _serialize_alert(row) if row else None
+
+
+def delete_price_alert(user_id: int, alert_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            _q("DELETE FROM price_alerts WHERE id = ? AND user_id = ?"),
+            (alert_id, user_id),
+        )
+        return cur.rowcount > 0

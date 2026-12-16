@@ -373,3 +373,96 @@ def test_automatic_dividend_extraction_and_deduplication() -> None:
     # Prices are 100% flat, yet TWR is strictly positive purely from the automatic dividends!
     assert perf["metrics"]["portfolio_return_pct"] > 0.8
     assert perf["series"][-1]["total_pnl"] == pytest.approx(24.0, abs=0.05)
+
+
+def test_analytics_calendar_dividends_and_price_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
+    quotes = {
+        "AAPL": {"price": 120.0, "previous_close": 115.0, "name": "Apple Inc.", "currency": "USD", "source": "yahoo"},
+        "NVDA": {"price": 150.0, "previous_close": 148.0, "name": "NVIDIA", "currency": "USD", "source": "yahoo"},
+    }
+    histories = {
+        "AAPL": [
+            {"ts": "2026-01-05", "close": 100.0},
+            {"ts": "2026-01-30", "close": 110.0},
+            {"ts": "2026-02-27", "close": 99.0},
+            {"ts": "2026-03-31", "close": 120.0},
+        ],
+        "^GSPC": [
+            {"ts": "2026-01-05", "close": 5000.0},
+            {"ts": "2026-01-30", "close": 5100.0},
+            {"ts": "2026-02-27", "close": 5050.0},
+            {"ts": "2026-03-31", "close": 5200.0},
+        ],
+    }
+    dividends = {
+        "AAPL": [
+            {"date": "2026-02-10", "amount": 2.0, "currency": "USD"},
+            {"date": "2026-05-10", "amount": 2.0, "currency": "USD"},
+        ]
+    }
+    monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {s: quotes.get(s, {}) for s in symbols})
+    monkeypatch.setattr(main.market_data, "get_histories", lambda symbols, timeframe="1Y", start_date=None: {s: histories.get(s, []) for s in symbols})
+    monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
+    monkeypatch.setattr(main.market_data, "get_dividends", lambda symbols: {s: dividends.get(s, []) for s in symbols})
+    monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 1.0)
+    monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
+
+    client = TestClient(main.app)
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "analyst1", "display_name": "Analyst", "password": "password123"},
+    )
+    assert reg.status_code == 201
+
+    # 1) ^SP500TR must be present in default benchmarks right beside ^GSPC
+    benches = client.get("/api/benchmarks").json()
+    syms = [b["symbol"] for b in benches]
+    assert "^GSPC" in syms and "^SP500TR" in syms
+
+    # 2) Buy 10 AAPL on 2026-01-05 and verify /api/analytics calendar + dividends
+    buy_res = client.post(
+        "/api/transactions",
+        json={"date": "2026-01-05", "type": "BUY", "symbol": "AAPL", "shares": 10, "price": 100, "fee": 0},
+    )
+    assert buy_res.status_code == 201
+
+    analytics = client.get("/api/analytics").json()
+    years = analytics["monthly_returns"]["years"]
+    assert len(years) == 1
+    assert years[0]["year"] == 2026
+    assert years[0]["months"]["1"] == pytest.approx(10.0, abs=0.1)
+    assert years[0]["months"]["2"] < 0  # Feb dipped from 110 -> 99
+    assert years[0]["months"]["3"] > 20  # Mar jumped from 99 -> 120
+    div_sum = analytics["dividends_breakdown"]["summary"]
+    assert div_sum["total_received"] == pytest.approx(40.0, abs=0.01)
+    assert div_sum["estimated_annual"] == pytest.approx(40.0, abs=0.01)
+    assert div_sum["yield_on_cost_pct"] == pytest.approx(4.0, abs=0.01)
+
+    # 3) Price alerts lifecycle (active -> triggered -> reset -> delete)
+    a1 = client.post(
+        "/api/alerts",
+        json={"symbol": "AAPL", "target_price": 115.0, "direction": "above", "note": "Tomar ganancias"},
+    )
+    assert a1.status_code == 201
+    a1_data = a1.json()
+    # AAPL is at 120 >= 115 -> immediately triggered!
+    assert a1_data["triggered"] is True
+    assert a1_data["active"] is False
+
+    a2 = client.post(
+        "/api/alerts",
+        json={"symbol": "NVDA", "target_price": 130.0, "direction": "below", "note": "Zona de compra"},
+    )
+    assert a2.status_code == 201
+    a2_data = a2.json()
+    # NVDA is at 150 > 130 -> still watching!
+    assert a2_data["active"] is True
+    assert a2_data["triggered"] is False
+
+    reset_res = client.post(f"/api/alerts/{a1_data['id']}/reset")
+    assert reset_res.status_code == 200
+    assert len(client.get("/api/alerts").json()) == 2
+
+    del_res = client.delete(f"/api/alerts/{a2_data['id']}")
+    assert del_res.status_code == 200
+    assert len(client.get("/api/alerts").json()) == 1

@@ -10,6 +10,7 @@ import {
 } from 'recharts'
 import {
   AlertTriangle,
+  Bell,
   BookOpen,
   DollarSign,
   ExternalLink,
@@ -68,6 +69,7 @@ interface Props {
   benchmark: string
   onCompareSymbol?: (symbol: string, name: string) => Promise<void>
   onBuySymbol?: (symbol: string, price?: number) => void
+  onSetAlert?: (symbol: string, price?: number) => void
   onClose: () => void
 }
 
@@ -203,6 +205,7 @@ export const AssetDetailModal: React.FC<Props> = ({
   benchmark,
   onCompareSymbol,
   onBuySymbol,
+  onSetAlert,
   onClose,
 }) => {
   const [modalTab, setModalTab] = useState<'chart' | 'business'>('chart')
@@ -620,7 +623,7 @@ export const AssetDetailModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {(onCompareSymbol || onBuySymbol) && (
+        {(onCompareSymbol || onBuySymbol || onSetAlert) && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {onCompareSymbol && (
               <button
@@ -631,6 +634,16 @@ export const AssetDetailModal: React.FC<Props> = ({
               >
                 <TrendingUp className="h-3.5 w-3.5 text-[#60a5fa]" />
                 <span>{comparedDone ? 'Agregado a gráfica' : 'Comparar en gráfica'}</span>
+              </button>
+            )}
+            {onSetAlert && (
+              <button
+                type="button"
+                onClick={() => onSetAlert(symbol, liveQuotePrice > 0 ? liveQuotePrice : undefined)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:border-[#00C805]/60 hover:text-[#00C805]"
+              >
+                <Bell className="h-3.5 w-3.5 text-[#00C805]" />
+                <span>Alerta de precio</span>
               </button>
             )}
             {onBuySymbol && (

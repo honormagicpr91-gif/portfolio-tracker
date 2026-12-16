@@ -794,3 +794,290 @@ def compute_performance_series(
             "max_drawdown_pct": round(max_drawdown, 2),
         },
     }
+
+
+_MONTH_ABBR_ES = ["", "Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+
+
+def compute_analytics(
+    transactions: list[dict[str, Any]],
+    histories: dict[str, list[dict[str, Any]]],
+    quotes: dict[str, dict[str, Any]],
+    fx_rate: float = 1.0,
+    splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+    to_usd_rates: dict[str, float] | None = None,
+    dividends_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """
+    Compute monthly TWR return calendar + rich dividend breakdown (monthly bars, per-stock,
+    yield on cost, and forward annual income estimate).
+    """
+    perf = compute_performance_series(
+        transactions=transactions,
+        histories=histories,
+        benchmarks=["^GSPC"],
+        timeframe="ALL",
+        fx_rate=fx_rate,
+        splits_by_symbol=splits_by_symbol,
+        quotes=quotes,
+        to_usd_rates=to_usd_rates,
+        dividends_by_symbol=dividends_by_symbol,
+    )
+    series = perf.get("series") or []
+
+    # 1) Monthly TWR calendar (Year x Month + Annual total)
+    month_end_factors: dict[tuple[int, int], float] = {}
+    daily_factors: list[float] = []
+    for pt in series:
+        ts = str(pt.get("ts", ""))[:10]
+        if len(ts) < 7:
+            continue
+        try:
+            y = int(ts[:4])
+            m = int(ts[5:7])
+        except ValueError:
+            continue
+        factor = 1.0 + float(pt.get("portfolio_pct", 0.0)) / 100.0
+        if factor > 0:
+            month_end_factors[(y, m)] = factor
+            daily_factors.append(factor)
+
+    sorted_ym = sorted(month_end_factors.keys())
+    year_months: dict[int, dict[str, float]] = {}
+    year_end_factors: dict[int, float] = {}
+    monthly_list: list[dict[str, Any]] = []
+    prev_factor = 1.0
+    for y, m in sorted_ym:
+        cur_factor = month_end_factors[(y, m)]
+        m_ret = ((cur_factor / prev_factor) - 1.0) * 100.0 if prev_factor > 1e-9 else 0.0
+        m_ret_rounded = round(m_ret, 2)
+        year_months.setdefault(y, {})[str(m)] = m_ret_rounded
+        year_end_factors[y] = cur_factor
+        monthly_list.append({"ym": f"{y:04d}-{m:02d}", "year": y, "month": m, "pct": m_ret_rounded})
+        prev_factor = cur_factor
+
+    years_sorted = sorted(year_months.keys())
+    years_out: list[dict[str, Any]] = []
+    prev_year_factor = 1.0
+    for y in years_sorted:
+        cur_yf = year_end_factors[y]
+        ann_ret = ((cur_yf / prev_year_factor) - 1.0) * 100.0 if prev_year_factor > 1e-9 else 0.0
+        years_out.append(
+            {
+                "year": y,
+                "months": year_months[y],
+                "annual_pct": round(ann_ret, 2),
+            }
+        )
+        prev_year_factor = cur_yf
+    years_out.reverse()  # Most recent year on top
+
+    # Monthly calendar stats + annualized daily volatility
+    daily_rets: list[float] = []
+    for i in range(1, len(daily_factors)):
+        if daily_factors[i - 1] > 1e-9:
+            daily_rets.append(daily_factors[i] / daily_factors[i - 1] - 1.0)
+    if len(daily_rets) >= 5:
+        mean_r = sum(daily_rets) / len(daily_rets)
+        var_r = sum((r - mean_r) ** 2 for r in daily_rets) / max(1, len(daily_rets) - 1)
+        ann_vol_pct = round(math.sqrt(var_r) * math.sqrt(252.0) * 100.0, 2)
+    else:
+        ann_vol_pct = 0.0
+
+    best_month = max(monthly_list, key=lambda x: x["pct"]) if monthly_list else None
+    worst_month = min(monthly_list, key=lambda x: x["pct"]) if monthly_list else None
+    pos_months = sum(1 for x in monthly_list if x["pct"] > 0)
+    total_months = len(monthly_list)
+    avg_monthly = round(sum(x["pct"] for x in monthly_list) / total_months, 2) if total_months else 0.0
+    win_rate = round((pos_months / total_months) * 100.0, 1) if total_months else 0.0
+
+    # 2) Dividend breakdown (monthly bars, per-stock totals, TTM forward annual estimate & Yield on Cost)
+    portfolio_state = compute_portfolio_state(
+        transactions=transactions,
+        quotes=quotes,
+        fx_rate=fx_rate,
+        splits_by_symbol=splits_by_symbol,
+        histories=histories,
+        to_usd_rates=to_usd_rates,
+        dividends_by_symbol=dividends_by_symbol,
+    )
+    adjusted_txs, _ = adjust_transactions_for_splits(
+        transactions=transactions,
+        splits_by_symbol=splits_by_symbol,
+        quotes=quotes,
+        histories=histories,
+        to_usd_rates=to_usd_rates,
+    )
+    auto_divs = synthesize_dividend_transactions(adjusted_txs, dividends_by_symbol)
+    all_divs = sorted(
+        [t for t in [*adjusted_txs, *auto_divs] if t["type"] == "DIVIDEND"],
+        key=lambda t: str(t.get("date", "")),
+    )
+
+    today_dt = date.today()
+    cutoff_12m = (today_dt - timedelta(days=365)).isoformat()
+    by_month_map: dict[str, dict[str, Any]] = {}
+    by_sym_received: dict[str, float] = {}
+    by_sym_count: dict[str, int] = {}
+    by_sym_last_date: dict[str, str] = {}
+    by_sym_last_amt: dict[str, float] = {}
+    recent_events: list[dict[str, Any]] = []
+    total_received_usd = 0.0
+    last_12m_usd = 0.0
+
+    pos_lookup = {p["symbol"]: p for p in portfolio_state["positions"]}
+    closed_lookup = {p["symbol"]: p for p in portfolio_state["closed_positions"]}
+
+    for d_tx in all_divs:
+        sym = str(d_tx.get("symbol", "")).upper()
+        d_date = str(d_tx.get("date", ""))[:10]
+        tx_fx = _rate_to_usd(d_tx.get("currency"), to_usd_rates)
+        amt_usd = float(d_tx.get("price", 0) or 0) * tx_fx
+        if amt_usd <= 0:
+            continue
+        total_received_usd += amt_usd
+        if d_date >= cutoff_12m:
+            last_12m_usd += amt_usd
+
+        ym = d_date[:7]
+        if len(ym) == 7:
+            bucket = by_month_map.setdefault(ym, {"ym": ym, "amount_usd": 0.0, "count": 0})
+            bucket["amount_usd"] += amt_usd
+            bucket["count"] += 1
+
+        if sym and sym != "CASH":
+            by_sym_received[sym] = by_sym_received.get(sym, 0.0) + amt_usd
+            by_sym_count[sym] = by_sym_count.get(sym, 0) + 1
+            by_sym_last_date[sym] = d_date
+            by_sym_last_amt[sym] = amt_usd
+
+        meta_name = (
+            pos_lookup.get(sym, {}).get("name")
+            or closed_lookup.get(sym, {}).get("name")
+            or (quotes.get(sym, {}) if quotes else {}).get("name")
+            or sym
+        )
+        recent_events.append(
+            {
+                "date": d_date,
+                "symbol": sym,
+                "name": meta_name,
+                "amount": round(amt_usd * fx_rate, 2),
+                "shares": round(float(d_tx.get("shares", 0) or 0), 4),
+                "auto": bool(d_tx.get("auto_dividend")),
+            }
+        )
+
+    # Fill continuous monthly timeline (last 12 months minimum, up to 24 months) so chart has no awkward gaps
+    month_keys_sorted = sorted(by_month_map.keys())
+    if month_keys_sorted:
+        first_ym = month_keys_sorted[0]
+        start_y, start_m = int(first_ym[:4]), int(first_ym[5:7])
+        end_y, end_m = today_dt.year, today_dt.month
+        all_yms: list[str] = []
+        cy, cm = start_y, start_m
+        while (cy, cm) <= (end_y, end_m):
+            all_yms.append(f"{cy:04d}-{cm:02d}")
+            cm += 1
+            if cm > 12:
+                cm = 1
+                cy += 1
+        all_yms = all_yms[-24:]
+    else:
+        all_yms = []
+
+    by_month_out: list[dict[str, Any]] = []
+    for ym in all_yms:
+        y_num, m_num = int(ym[:4]), int(ym[5:7])
+        b = by_month_map.get(ym, {"amount_usd": 0.0, "count": 0})
+        by_month_out.append(
+            {
+                "ym": ym,
+                "label": f"{_MONTH_ABBR_ES[m_num]} {str(y_num)[2:]}",
+                "amount": round(b["amount_usd"] * fx_rate, 2),
+                "count": int(b["count"]),
+            }
+        )
+
+    # Trailing 12-month dividend per share -> forward annual income for each open position
+    est_annual_usd_total = 0.0
+    by_symbol_out: list[dict[str, Any]] = []
+    all_div_symbols = sorted(set(by_sym_received.keys()) | set(pos_lookup.keys()))
+
+    for sym in all_div_symbols:
+        pos = pos_lookup.get(sym)
+        open_shares = float(pos["shares"]) if pos else 0.0
+        ttm_dps_usd = 0.0
+        if dividends_by_symbol and sym in dividends_by_symbol:
+            for ev in dividends_by_symbol[sym]:
+                ev_date = str(ev.get("date", ""))[:10]
+                if cutoff_12m <= ev_date <= today_dt.isoformat():
+                    ev_fx = _rate_to_usd(ev.get("currency"), to_usd_rates)
+                    ttm_dps_usd += float(ev.get("amount", 0) or 0) * ev_fx
+        est_annual_usd = open_shares * ttm_dps_usd if open_shares > 1e-6 else 0.0
+        received_usd = by_sym_received.get(sym, 0.0)
+        if received_usd <= 1e-4 and est_annual_usd <= 1e-4:
+            continue
+
+        est_annual_usd_total += est_annual_usd
+        cost_basis_disp = float(pos["cost_basis"]) if pos else 0.0
+        market_val_disp = float(pos["market_value"]) if pos else 0.0
+        est_annual_disp = est_annual_usd * fx_rate
+        yoc_pct = (est_annual_disp / cost_basis_disp * 100.0) if cost_basis_disp > 1e-6 else 0.0
+        cur_yield_pct = (est_annual_disp / market_val_disp * 100.0) if market_val_disp > 1e-6 else 0.0
+        name = (
+            (pos or {}).get("name")
+            or closed_lookup.get(sym, {}).get("name")
+            or (quotes.get(sym, {}) if quotes else {}).get("name")
+            or sym
+        )
+        by_symbol_out.append(
+            {
+                "symbol": sym,
+                "name": name,
+                "is_open": pos is not None,
+                "total_received": round(received_usd * fx_rate, 2),
+                "annual_estimated": round(est_annual_disp, 2),
+                "yield_on_cost_pct": round(yoc_pct, 2),
+                "current_yield_pct": round(cur_yield_pct, 2),
+                "payments_count": by_sym_count.get(sym, 0),
+                "last_ex_date": by_sym_last_date.get(sym),
+                "last_amount": round(by_sym_last_amt.get(sym, 0.0) * fx_rate, 2),
+            }
+        )
+
+    by_symbol_out.sort(key=lambda x: (x["total_received"], x["annual_estimated"]), reverse=True)
+    recent_events.reverse()
+
+    p_summary = portfolio_state["summary"]
+    est_annual_disp_total = est_annual_usd_total * fx_rate
+    total_cost_disp = float(p_summary["cost_basis"])
+    holdings_disp = float(p_summary["holdings_value"])
+
+    return {
+        "monthly_returns": {
+            "years": years_out,
+            "stats": {
+                "best_month": best_month,
+                "worst_month": worst_month,
+                "positive_months": pos_months,
+                "total_months": total_months,
+                "win_rate_pct": win_rate,
+                "annualized_volatility_pct": ann_vol_pct,
+                "avg_monthly_pct": avg_monthly,
+            },
+        },
+        "dividends_breakdown": {
+            "summary": {
+                "total_received": round(total_received_usd * fx_rate, 2),
+                "last_12m_received": round(last_12m_usd * fx_rate, 2),
+                "estimated_annual": round(est_annual_disp_total, 2),
+                "estimated_monthly_avg": round(est_annual_disp_total / 12.0, 2),
+                "yield_on_cost_pct": round((est_annual_disp_total / total_cost_disp * 100.0) if total_cost_disp > 1e-6 else 0.0, 2),
+                "portfolio_yield_pct": round((est_annual_disp_total / holdings_disp * 100.0) if holdings_disp > 1e-6 else 0.0, 2),
+            },
+            "by_month": by_month_out,
+            "by_symbol": by_symbol_out,
+            "recent_events": recent_events[:20],
+        },
+    }

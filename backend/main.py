@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,6 +67,14 @@ class SettingsIn(BaseModel):
     default_benchmark: str | None = None
     refresh_interval_sec: str | None = None
     finnhub_api_key: str | None = None
+    ntfy_topic: str | None = None
+
+
+class PriceAlertIn(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=20)
+    target_price: float = Field(..., gt=0)
+    direction: str = Field(default="above")
+    note: str = Field(default="", max_length=120)
 
 
 class BenchmarkIn(BaseModel):
@@ -126,8 +139,137 @@ def on_startup() -> None:
     db.init_db()
 
 
+_ALERT_BG_LOCK = threading.Lock()
+_LAST_ALERT_BG_CHECK = 0.0
+_ALERT_BG_INTERVAL_SEC = 300.0  # Max 1 background push check every 5 minutes on /api/health
+_NTFY_TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
+
+
+def _send_ntfy_push(topic: str, title: str, message: str) -> bool:
+    clean = (topic or "").strip()
+    if not clean or not _NTFY_TOPIC_RE.match(clean):
+        return False
+    try:
+        resp = httpx.post(
+            f"https://ntfy.sh/{clean}",
+            content=message.encode("utf-8"),
+            headers={"Title": title, "Priority": "high", "Tags": "bell,chart_with_upwards_trend"},
+            timeout=5.0,
+        )
+        return 200 <= resp.status_code < 300
+    except Exception:
+        return False
+
+
+def _evaluate_alerts_list(
+    alerts: list[dict[str, Any]],
+    fx_rate: float = 1.0,
+    display_currency: str = "USD",
+    ntfy_topic: str = "",
+) -> list[dict[str, Any]]:
+    if not alerts:
+        return []
+    syms = sorted({a["symbol"] for a in alerts})
+    quotes = market_data.get_quotes(syms)
+    to_usd_rates = market_data.get_to_usd_rates(
+        [str(q.get("currency") or "USD").strip() for q in quotes.values()]
+    )
+
+    enriched: list[dict[str, Any]] = []
+    for a in alerts:
+        sym = a["symbol"]
+        q = quotes.get(sym, {})
+        raw_p = q.get("price")
+        q_cur = str(q.get("currency") or "USD").strip()
+        q_to_usd = to_usd_rates.get(q_cur, to_usd_rates.get(q_cur.upper(), 1.0))
+        cur_usd = float(raw_p) * q_to_usd if raw_p is not None else None
+        target_usd = float(a["target_price"])
+        direction = a["direction"]
+
+        newly_triggered = False
+        if a["active"] and cur_usd is not None and cur_usd > 0:
+            if (direction == "above" and cur_usd >= target_usd) or (
+                direction == "below" and cur_usd <= target_usd
+            ):
+                newly_triggered = True
+                notified = False
+                if ntfy_topic:
+                    arrow = "subió a" if direction == "above" else "bajó a"
+                    cur_disp = cur_usd * fx_rate
+                    tgt_disp = target_usd * fx_rate
+                    note_suffix = f" ({a['note']})" if a.get("note") else ""
+                    notified = _send_ntfy_push(
+                        ntfy_topic,
+                        title=f"Alerta de precio: {sym}",
+                        message=(
+                            f"{sym} {arrow} {display_currency} {cur_disp:,.2f} "
+                            f"(objetivo: {display_currency} {tgt_disp:,.2f}){note_suffix}"
+                        ),
+                    )
+                db.mark_price_alert_triggered(a["id"], cur_usd, mark_notified=notified)
+                a = {
+                    **a,
+                    "active": False,
+                    "triggered": True,
+                    "triggered_at": datetime.now(timezone.utc).isoformat(),
+                    "triggered_price": cur_usd,
+                }
+
+        cur_disp = round(cur_usd * fx_rate, 4) if cur_usd is not None else None
+        tgt_disp = round(target_usd * fx_rate, 4)
+        trig_disp = (
+            round(float(a["triggered_price"]) * fx_rate, 4)
+            if a.get("triggered_price") is not None
+            else None
+        )
+        distance_pct = (
+            round(((target_usd / cur_usd) - 1.0) * 100.0, 2)
+            if (cur_usd is not None and cur_usd > 0)
+            else None
+        )
+        enriched.append(
+            {
+                **a,
+                "name": str(q.get("name") or sym),
+                "target_price": tgt_disp,
+                "current_price": cur_disp,
+                "triggered_price": trig_disp,
+                "distance_pct": distance_pct,
+                "newly_triggered": newly_triggered,
+            }
+        )
+    return enriched
+
+
+def _background_check_all_alerts() -> None:
+    try:
+        active_alerts = db.list_all_active_price_alerts()
+        if not active_alerts:
+            return
+        by_user: dict[int, list[dict[str, Any]]] = {}
+        for a in active_alerts:
+            by_user.setdefault(a["user_id"], []).append(a)
+        for uid, user_alerts in by_user.items():
+            settings = db.get_settings(user_id=uid)
+            topic = settings.get("ntfy_topic", "").strip()
+            if not topic:
+                continue
+            cur = settings.get("display_currency", "USD")
+            fx = market_data.get_fx_rate(cur)
+            _evaluate_alerts_list(user_alerts, fx_rate=fx, display_currency=cur, ntfy_topic=topic)
+    except Exception:
+        pass
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    global _LAST_ALERT_BG_CHECK
+    now = time.time()
+    if now - _LAST_ALERT_BG_CHECK >= _ALERT_BG_INTERVAL_SEC:
+        with _ALERT_BG_LOCK:
+            if now - _LAST_ALERT_BG_CHECK >= _ALERT_BG_INTERVAL_SEC:
+                _LAST_ALERT_BG_CHECK = now
+                threading.Thread(target=_background_check_all_alerts, daemon=True).start()
     return {
         "status": "ok",
         "database": "postgres" if db.is_postgres() else "sqlite",
@@ -357,6 +499,130 @@ def get_performance(
         "display_currency": settings.get("display_currency", "USD"),
         "benchmarks_requested": bench_list,
     }
+
+
+@app.get("/api/analytics")
+def get_analytics(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    settings = db.get_settings(user_id=uid)
+    try:
+        txs = db.list_transactions(user_id=uid, portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    asset_symbols = sorted(
+        {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
+    )
+    all_symbols = sorted(set(asset_symbols) | {"^GSPC"})
+    trade_dates = [t["date"] for t in txs if t["type"] in {"BUY", "SELL"} and t.get("date")]
+    first_tx_date = min(trade_dates) if trade_dates else None
+    histories = market_data.get_histories(all_symbols, timeframe="ALL", start_date=first_tx_date)
+    splits = market_data.get_splits(asset_symbols)
+    dividends = market_data.get_dividends(asset_symbols)
+    quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes, dividends))
+    analytics = portfolio_engine.compute_analytics(
+        transactions=txs,
+        histories=histories,
+        quotes=quotes,
+        fx_rate=fx_rate,
+        splits_by_symbol=splits,
+        to_usd_rates=to_usd_rates,
+        dividends_by_symbol=dividends,
+    )
+    return {
+        **analytics,
+        "display_currency": currency,
+    }
+
+
+@app.get("/api/alerts")
+def list_alerts(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, Any]]:
+    uid = user["id"]
+    settings = db.get_settings(user_id=uid)
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    alerts = db.list_price_alerts(user_id=uid)
+    return _evaluate_alerts_list(
+        alerts,
+        fx_rate=fx_rate,
+        display_currency=currency,
+        ntfy_topic=settings.get("ntfy_topic", ""),
+    )
+
+
+@app.post("/api/alerts", status_code=201)
+def create_alert(
+    payload: PriceAlertIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    settings = db.get_settings(user_id=uid)
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    target_usd = float(payload.target_price) / fx_rate if fx_rate > 0 else float(payload.target_price)
+    try:
+        created = db.create_price_alert(
+            user_id=uid,
+            symbol=payload.symbol,
+            target_price=target_usd,
+            direction=payload.direction,
+            note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    evaluated = _evaluate_alerts_list(
+        [created],
+        fx_rate=fx_rate,
+        display_currency=currency,
+        ntfy_topic=settings.get("ntfy_topic", ""),
+    )
+    return evaluated[0] if evaluated else created
+
+
+@app.post("/api/alerts/{alert_id}/reset")
+def reset_alert(alert_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    updated = db.reset_price_alert(user_id=user["id"], alert_id=alert_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Alerta no encontrada")
+    settings = db.get_settings(user_id=user["id"])
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    evaluated = _evaluate_alerts_list([updated], fx_rate=fx_rate, display_currency=currency)
+    return evaluated[0] if evaluated else updated
+
+
+@app.delete("/api/alerts/{alert_id}")
+def delete_alert(alert_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    deleted = db.delete_price_alert(user_id=user["id"], alert_id=alert_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Alerta no encontrada")
+    return {"deleted": True}
+
+
+@app.post("/api/alerts/test-push")
+def test_alert_push(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    settings = db.get_settings(user_id=user["id"])
+    topic = settings.get("ntfy_topic", "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="Primero guarda un canal de ntfy.sh.")
+    if not _NTFY_TOPIC_RE.match(topic):
+        raise HTTPException(
+            status_code=400,
+            detail="El canal solo puede contener letras, números, guiones y guiones bajos (3-80 caracteres).",
+        )
+    ok = _send_ntfy_push(
+        topic,
+        title="Prueba de alerta · Portafolio",
+        message="Las notificaciones al celular están conectadas y funcionando correctamente.",
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail="No se pudo enviar la notificación a ntfy.sh.")
+    return {"sent": True, "topic": topic}
 
 
 @app.get("/api/asset/{symbol}")

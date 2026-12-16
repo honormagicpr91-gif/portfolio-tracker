@@ -170,6 +170,95 @@ export interface Settings {
   default_benchmark: string
   refresh_interval_sec: string
   finnhub_api_key: string
+  ntfy_topic?: string
+}
+
+export interface MonthlyReturnYear {
+  year: number
+  months: Record<string, number>
+  annual_pct: number
+}
+
+export interface DividendMonthPoint {
+  ym: string
+  label: string
+  amount: number
+  count: number
+}
+
+export interface DividendSymbolRow {
+  symbol: string
+  name: string
+  is_open: boolean
+  total_received: number
+  annual_estimated: number
+  yield_on_cost_pct: number
+  current_yield_pct: number
+  payments_count: number
+  last_ex_date: string | null
+  last_amount: number
+}
+
+export interface DividendEventItem {
+  date: string
+  symbol: string
+  name: string
+  amount: number
+  shares: number
+  auto: boolean
+}
+
+export interface AnalyticsResponse {
+  display_currency: string
+  monthly_returns: {
+    years: MonthlyReturnYear[]
+    stats: {
+      best_month: { ym: string; year: number; month: number; pct: number } | null
+      worst_month: { ym: string; year: number; month: number; pct: number } | null
+      positive_months: number
+      total_months: number
+      win_rate_pct: number
+      annualized_volatility_pct: number
+      avg_monthly_pct: number
+    }
+  }
+  dividends_breakdown: {
+    summary: {
+      total_received: number
+      last_12m_received: number
+      estimated_annual: number
+      estimated_monthly_avg: number
+      yield_on_cost_pct: number
+      portfolio_yield_pct: number
+    }
+    by_month: DividendMonthPoint[]
+    by_symbol: DividendSymbolRow[]
+    recent_events: DividendEventItem[]
+  }
+}
+
+export interface PriceAlert {
+  id: number
+  symbol: string
+  name: string
+  target_price: number
+  current_price: number | null
+  direction: 'above' | 'below'
+  note: string
+  active: boolean
+  triggered: boolean
+  triggered_at: string | null
+  triggered_price: number | null
+  distance_pct: number | null
+  newly_triggered?: boolean
+  created_at: string
+}
+
+export interface PriceAlertInput {
+  symbol: string
+  target_price: number
+  direction: 'above' | 'below'
+  note?: string
 }
 
 export interface PortfolioItem {

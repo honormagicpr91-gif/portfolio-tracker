@@ -1,4 +1,5 @@
 import type {
+  AnalyticsResponse,
   AssetDetailResponse,
   AuthStatusResponse,
   AuthUser,
@@ -8,6 +9,8 @@ import type {
   PerformanceResponse,
   PortfolioItem,
   PortfolioResponse,
+  PriceAlert,
+  PriceAlertInput,
   SearchResult,
   Settings,
   Transaction,
@@ -79,6 +82,20 @@ export const api = {
         portfolioId,
       ),
     ),
+  getAnalytics: (portfolioId?: number | null) =>
+    request<AnalyticsResponse>(withPid('/api/analytics', portfolioId)),
+  listAlerts: () => request<PriceAlert[]>('/api/alerts'),
+  createAlert: (payload: PriceAlertInput) =>
+    request<PriceAlert>('/api/alerts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resetAlert: (alertId: number) =>
+    request<PriceAlert>(`/api/alerts/${alertId}/reset`, { method: 'POST' }),
+  deleteAlert: (alertId: number) =>
+    request<{ deleted: boolean }>(`/api/alerts/${alertId}`, { method: 'DELETE' }),
+  testAlertPush: () =>
+    request<{ sent: boolean; topic: string }>('/api/alerts/test-push', { method: 'POST' }),
   getAssetDetail: (
     symbol: string,
     timeframe: string,
