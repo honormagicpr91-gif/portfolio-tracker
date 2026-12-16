@@ -149,10 +149,19 @@ export const PerformanceChart: React.FC<Props> = ({
   const activeTimeframeMeta = TIMEFRAMES.find((t) => t.id === timeframe) ?? TIMEFRAMES[6]
 
   // Compute live hero numbers (dynamically swapping when scrubbing the chart)
+  // Uses true gain (total_pnl = market - cost + realized + dividends) so new deposits/buys are NEVER counted as profit.
   const heroDisplay = useMemo(() => {
+    const pointPnl = (pt: PerformancePoint | undefined): number => {
+      if (!pt) return 0
+      if (typeof pt.total_pnl === 'number') return pt.total_pnl
+      return pt.portfolio_value - pt.invested_capital
+    }
+
     if (hoveredPoint) {
-      const baseVal = firstPoint?.portfolio_value ?? hoveredPoint.portfolio_value
-      const deltaDollar = hoveredPoint.portfolio_value - baseVal
+      const deltaDollar =
+        timeframe === 'ALL'
+          ? pointPnl(hoveredPoint)
+          : pointPnl(hoveredPoint) - pointPnl(firstPoint)
       return {
         value: hoveredPoint.portfolio_value,
         deltaDollar,
@@ -173,9 +182,20 @@ export const PerformanceChart: React.FC<Props> = ({
       }
     }
 
-    const baseVal = firstPoint?.portfolio_value ?? liveValue
-    const endVal = lastPoint?.portfolio_value ?? liveValue
-    const deltaDollar = series.length >= 2 ? endVal - baseVal : summary?.unrealized_pnl ?? 0
+    if (timeframe === 'ALL' && summary) {
+      return {
+        value: liveValue,
+        deltaDollar: summary.total_return,
+        deltaPct: metrics?.portfolio_return_pct ?? summary.unrealized_pct,
+        caption: activeTimeframeMeta.caption,
+        isScrubbing: false,
+      }
+    }
+
+    const deltaDollar =
+      series.length >= 2
+        ? pointPnl(lastPoint) - pointPnl(firstPoint)
+        : summary?.total_return ?? summary?.unrealized_pnl ?? 0
     const deltaPct = metrics?.portfolio_return_pct ?? summary?.unrealized_pct ?? 0
 
     return {

@@ -91,9 +91,16 @@ def test_twr_performance_ignores_new_capital_inflows() -> None:
 
 def test_api_transactions_crud_and_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {})
+    monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
     monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 1.0)
+    monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
 
     client = TestClient(main.app)
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "tester1", "display_name": "Tester", "password": "password123"},
+    )
+    assert reg.status_code == 201
     res = client.post(
         "/api/transactions",
         json={
@@ -144,7 +151,9 @@ def test_import_spanish_csv_and_xlsx(monkeypatch: pytest.MonkeyPatch) -> None:
     from openpyxl import Workbook
 
     monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {})
+    monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
     monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 1.0)
+    monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
 
     csv_text = (
         "Fecha,Tipo,Ticker,Mercado,Cantidad,Precio,Moneda,Comision\n"
@@ -156,6 +165,11 @@ def test_import_spanish_csv_and_xlsx(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     client = TestClient(main.app)
+    reg = client.post(
+        "/api/auth/register",
+        json={"username": "tester2", "display_name": "Tester 2", "password": "password123"},
+    )
+    assert reg.status_code == 201
     prev = client.post("/api/import/preview-text", json={"text": csv_text, "filename": "ops.csv"})
     assert prev.status_code == 200
     data = prev.json()
@@ -192,3 +206,66 @@ def test_import_spanish_csv_and_xlsx(monkeypatch: pytest.MonkeyPatch) -> None:
     assert xlsx_prev.json()["valid_count"] == 1
     assert xlsx_prev.json()["rows"][0]["symbol"] == "META"
     assert xlsx_prev.json()["rows"][0]["date"] == "2025-10-30"
+
+
+def test_multicurrency_normalization_to_usd() -> None:
+    txs = [
+        {"id": 1, "date": "2025-04-02", "type": "BUY", "symbol": "AAPL", "shares": 2, "price": 200, "fee": 0, "currency": "USD"},
+        {"id": 2, "date": "2025-04-02", "type": "BUY", "symbol": "CSU.TO", "shares": 1, "price": 1000, "fee": 0, "currency": "CAD"},
+        {"id": 3, "date": "2025-04-02", "type": "BUY", "symbol": "MC.PA", "shares": 1, "price": 500, "fee": 0, "currency": "EUR"},
+        {"id": 4, "date": "2025-04-02", "type": "BUY", "symbol": "DGE.L", "shares": 10, "price": 2000, "fee": 0, "currency": "GBp"},
+    ]
+    quotes = {
+        "AAPL": {"price": 210.0, "previous_close": 200.0, "currency": "USD", "source": "yahoo"},
+        "CSU.TO": {"price": 1100.0, "previous_close": 1000.0, "currency": "CAD", "source": "yahoo"},
+        "MC.PA": {"price": 550.0, "previous_close": 500.0, "currency": "EUR", "source": "yahoo"},
+        "DGE.L": {"price": 2200.0, "previous_close": 2000.0, "currency": "GBp", "source": "yahoo"},
+    }
+    to_usd = {"USD": 1.0, "CAD": 0.70, "EUR": 1.10, "GBp": 0.0125}
+    res = portfolio_engine.compute_portfolio_state(txs, quotes, fx_rate=1.0, to_usd_rates=to_usd)
+    summary = res["summary"]
+    # Cost basis in USD: AAPL 400 + CSU.TO 700 + MC.PA 550 + DGE.L (10 * 2000 * 0.0125 = 250) = 1900.0
+    # Market value in USD: AAPL 420 + CSU.TO 770 + MC.PA 605 + DGE.L (10 * 2200 * 0.0125 = 275) = 2070.0
+    assert summary["cost_basis"] == pytest.approx(1900.0, abs=0.01)
+    assert summary["holdings_value"] == pytest.approx(2070.0, abs=0.01)
+    assert summary["unrealized_pnl"] == pytest.approx(170.0, abs=0.01)
+    assert summary["day_pnl"] == pytest.approx(170.0, abs=0.01)
+
+
+def test_twr_missing_bar_dividends_and_total_pnl_invariance() -> None:
+    txs = [
+        {"id": 1, "date": "2025-01-02", "type": "BUY", "symbol": "AAA", "shares": 10, "price": 100, "fee": 0, "currency": "USD"},
+        # Buy BBB on 2025-01-03 when BBB has NO historical bar yet (missing Yahoo data / foreign holiday)
+        {"id": 2, "date": "2025-01-03", "type": "BUY", "symbol": "BBB", "shares": 10, "price": 100, "fee": 0, "currency": "USD"},
+        # Dividend on 2025-01-04
+        {"id": 3, "date": "2025-01-04", "type": "DIVIDEND", "symbol": "AAA", "shares": 0, "price": 21, "fee": 0, "currency": "USD"},
+        # Partial sell of AAA on 2025-01-04 at market price
+        {"id": 4, "date": "2025-01-04", "type": "SELL", "symbol": "AAA", "shares": 5, "price": 110, "fee": 0, "currency": "USD"},
+    ]
+    histories = {
+        "AAA": [
+            {"ts": "2025-01-02", "close": 100.0},
+            {"ts": "2025-01-03", "close": 110.0},
+            {"ts": "2025-01-04", "close": 110.0},
+        ],
+        # BBB intentionally missing on 2025-01-03, appears on 2025-01-04 at flat price 100
+        "BBB": [
+            {"ts": "2025-01-04", "close": 100.0},
+        ],
+        "^GSPC": [
+            {"ts": "2025-01-02", "close": 1000.0},
+            {"ts": "2025-01-03", "close": 1000.0},
+            {"ts": "2025-01-04", "close": 1000.0},
+        ],
+    }
+    perf = portfolio_engine.compute_performance_series(txs, histories, ["^GSPC"], timeframe="ALL")
+    series = perf["series"]
+    # Day 1 (01-02): AAA=1000 -> TWR 0%, total_pnl 0
+    # Day 2 (01-03): prev holdings AAA worth 1100 (+10%), THEN buy BBB 1000 (fallback to cost 100 -> val=2100)
+    #   total_pnl MUST remain +100 (NOT +1100!)
+    assert series[1]["portfolio_pct"] == pytest.approx(10.0, abs=0.05)
+    assert series[1]["total_pnl"] == pytest.approx(100.0, abs=0.05)
+    # Day 3 (01-04): prev holdings (AAA 1100 + BBB 1000 = 2100) + $21 div = 2121 / 2100 = +1% -> TWR = (1.1 * 1.01 - 1) = 11.1%
+    #   Sell 5 AAA @ 110 realizes +50; remaining unrealized +50; div +21 -> total_pnl = +121!
+    assert series[2]["portfolio_pct"] == pytest.approx(11.1, abs=0.05)
+    assert series[2]["total_pnl"] == pytest.approx(121.0, abs=0.05)

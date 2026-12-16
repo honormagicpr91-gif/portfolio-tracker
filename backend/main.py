@@ -250,6 +250,22 @@ def delete_user_portfolio(
 # ---------------------------------------------------------------------------
 
 
+def _collect_currencies(
+    txs: list[dict[str, Any]],
+    quotes: dict[str, dict[str, Any]],
+) -> list[str]:
+    currencies: set[str] = {"USD"}
+    for t in txs:
+        cur = t.get("currency")
+        if cur:
+            currencies.add(str(cur).strip())
+    for q in quotes.values():
+        cur = q.get("currency")
+        if cur:
+            currencies.add(str(cur).strip())
+    return sorted(currencies)
+
+
 @app.get("/api/portfolio")
 def get_portfolio(
     portfolio_id: int | None = Query(default=None),
@@ -269,11 +285,13 @@ def get_portfolio(
     splits = market_data.get_splits(all_asset_symbols)
     currency = settings.get("display_currency", "USD")
     fx_rate = market_data.get_fx_rate(currency)
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
     computed = portfolio_engine.compute_portfolio_state(
         txs,
         quotes,
         fx_rate=fx_rate,
         splits_by_symbol=splits,
+        to_usd_rates=to_usd_rates,
     )
 
     sources = {q.get("source") for q in quotes.values()}
@@ -310,6 +328,7 @@ def get_performance(
     splits = market_data.get_splits(asset_symbols)
     quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
     fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
     result = portfolio_engine.compute_performance_series(
         transactions=txs,
         histories=histories,
@@ -318,6 +337,7 @@ def get_performance(
         fx_rate=fx_rate,
         splits_by_symbol=splits,
         quotes=quotes,
+        to_usd_rates=to_usd_rates,
     )
     return {
         **result,
@@ -349,13 +369,35 @@ def get_asset_detail(
     quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
     histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe)
     splits = market_data.get_splits([clean_sym])
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
     adjusted_txs, applied_splits = portfolio_engine.adjust_transactions_for_splits(
         transactions=txs,
         splits_by_symbol=splits,
         quotes=quotes,
         histories=histories,
+        to_usd_rates=to_usd_rates,
     )
     fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
+
+    raw_quote = quotes.get(clean_sym, {})
+    quote_to_usd = to_usd_rates.get(str(raw_quote.get("currency") or "USD").strip(), 1.0)
+    normalized_quote = dict(raw_quote)
+    if normalized_quote.get("price") is not None:
+        normalized_quote["price"] = round(float(normalized_quote["price"]) * quote_to_usd, 4)
+    if normalized_quote.get("previous_close") is not None:
+        normalized_quote["previous_close"] = round(float(normalized_quote["previous_close"]) * quote_to_usd, 4)
+
+    normalized_txs: list[dict[str, Any]] = []
+    for tx in adjusted_txs:
+        tx_cur = str(tx.get("currency") or "USD").strip()
+        tx_to_usd = to_usd_rates.get(tx_cur, to_usd_rates.get(tx_cur.upper(), 1.0))
+        normalized_txs.append(
+            {
+                **tx,
+                "price": round(float(tx.get("price", 0) or 0) * tx_to_usd, 6),
+                "fee": round(float(tx.get("fee", 0) or 0) * tx_to_usd, 6),
+            }
+        )
 
     asset_hist = histories.get(clean_sym, [])
     bench_hist = histories.get(clean_bench, [])
@@ -376,7 +418,7 @@ def get_asset_detail(
             series.append(
                 {
                     "ts": ts,
-                    "price": round(close * fx_rate, 4),
+                    "price": round(close * quote_to_usd * fx_rate, 4),
                     "asset_pct": round(asset_pct, 2),
                     "benchmark_pct": round(bench_pct, 2) if bench_pct is not None else None,
                 }
@@ -387,9 +429,9 @@ def get_asset_detail(
         "benchmark": clean_bench,
         "timeframe": timeframe,
         "display_currency": settings.get("display_currency", "USD"),
-        "quote": quotes.get(clean_sym, {}),
+        "quote": normalized_quote,
         "series": series,
-        "transactions": adjusted_txs,
+        "transactions": normalized_txs,
         "splits_applied": applied_splits.get(clean_sym, []),
     }
 

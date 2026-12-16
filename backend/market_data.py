@@ -827,6 +827,71 @@ def get_fx_rate(target_currency: str) -> float:
     return rate
 
 
+def get_to_usd_rate(from_currency: str) -> float:
+    """Return multiplier to convert 1 unit of from_currency into USD (handles GBp/GBX pence too)."""
+    raw = (from_currency or "USD").strip()
+    if not raw or raw.upper() == "USD":
+        return 1.0
+
+    # London Stock Exchange quotes often use British pence ("GBp" or "GBX") = GBP / 100
+    is_pence = raw in {"GBp", "GBX", "GBx"}
+    cur = "GBP" if is_pence else raw.upper()
+
+    cache_key = f"TO_USD:{cur}"
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _FX_CACHE.get(cache_key)
+        if cached and now - cached[0] < FX_TTL_SEC:
+            base_rate = cached[1]
+            return base_rate / 100.0 if is_pence else base_rate
+
+    rate: float | None = None
+    # Try direct {CUR}USD=X first (e.g., EURUSD=X, GBPUSD=X)
+    try:
+        resp = _HTTP_CLIENT.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{cur}USD=X",
+            params={"range": "1d", "interval": "1d"},
+            timeout=4.0,
+        )
+        if resp.status_code == 200:
+            res = (resp.json().get("chart", {}).get("result") or [None])[0]
+            price = _clean_float(((res or {}).get("meta") or {}).get("regularMarketPrice"))
+            if price and price > 0:
+                rate = price
+    except Exception:
+        rate = None
+
+    # Fallback: invert USD{CUR}=X (e.g., USDCAD=X -> 1 / 1.40)
+    if rate is None:
+        inv = get_fx_rate(cur)
+        if inv and inv > 0 and inv != 1.0:
+            rate = 1.0 / inv
+        else:
+            rate = 1.0
+
+    with _CACHE_LOCK:
+        _FX_CACHE[cache_key] = (now, rate)
+    return rate / 100.0 if is_pence else rate
+
+
+def get_to_usd_rates(currencies: list[str]) -> dict[str, float]:
+    """Concurrently resolve currency -> USD multipliers for a list of currency codes."""
+    unique = sorted({(c or "USD").strip() for c in currencies if (c or "").strip()})
+    rates: dict[str, float] = {"USD": 1.0}
+    non_usd = [c for c in unique if c.upper() != "USD"]
+    if not non_usd:
+        return rates
+
+    with ThreadPoolExecutor(max_workers=min(6, len(non_usd))) as pool:
+        futures = {pool.submit(get_to_usd_rate, c): c for c in non_usd}
+        for fut, c in futures.items():
+            try:
+                rates[c] = fut.result()
+            except Exception:
+                rates[c] = 1.0
+    return rates
+
+
 def search_tickers(query: str) -> list[dict[str, str]]:
     """Search Yahoo Finance symbols by ticker or company name."""
     q = query.strip()

@@ -94,7 +94,8 @@ export interface PerformancePoint {
   portfolio_pct: number
   portfolio_value: number
   invested_capital: number
-  [benchmarkSymbol: string]: number | string | null
+  total_pnl?: number
+  [benchmarkSymbol: string]: number | string | null | undefined
 }
 
 export interface PerformanceResponse {
