@@ -253,6 +253,7 @@ def delete_user_portfolio(
 def _collect_currencies(
     txs: list[dict[str, Any]],
     quotes: dict[str, dict[str, Any]],
+    dividends: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[str]:
     currencies: set[str] = {"USD"}
     for t in txs:
@@ -263,6 +264,12 @@ def _collect_currencies(
         cur = q.get("currency")
         if cur:
             currencies.add(str(cur).strip())
+    if dividends:
+        for ev_list in dividends.values():
+            for ev in ev_list:
+                cur = ev.get("currency")
+                if cur:
+                    currencies.add(str(cur).strip())
     return sorted(currencies)
 
 
@@ -283,15 +290,17 @@ def get_portfolio(
     )
     quotes = market_data.get_quotes(symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
     splits = market_data.get_splits(all_asset_symbols)
+    dividends = market_data.get_dividends(all_asset_symbols)
     currency = settings.get("display_currency", "USD")
     fx_rate = market_data.get_fx_rate(currency)
-    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes, dividends))
     computed = portfolio_engine.compute_portfolio_state(
         txs,
         quotes,
         fx_rate=fx_rate,
         splits_by_symbol=splits,
         to_usd_rates=to_usd_rates,
+        dividends_by_symbol=dividends,
     )
 
     sources = {q.get("source") for q in quotes.values()}
@@ -328,9 +337,10 @@ def get_performance(
     first_tx_date = min(trade_dates) if trade_dates else None
     histories = market_data.get_histories(all_symbols, timeframe=timeframe, start_date=first_tx_date)
     splits = market_data.get_splits(asset_symbols)
+    dividends = market_data.get_dividends(asset_symbols)
     quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
     fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
-    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
+    to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes, dividends))
     result = portfolio_engine.compute_performance_series(
         transactions=txs,
         histories=histories,
@@ -340,6 +350,7 @@ def get_performance(
         splits_by_symbol=splits,
         quotes=quotes,
         to_usd_rates=to_usd_rates,
+        dividends_by_symbol=dividends,
     )
     return {
         **result,

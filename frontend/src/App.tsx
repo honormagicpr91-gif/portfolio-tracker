@@ -1098,6 +1098,15 @@ export default function App() {
                           >
                             {formatSignedCurrency(summary.total_return, currency)}
                           </strong>
+                          {summary.total_dividends > 0 && (
+                            <>
+                              {' · '}
+                              Dividendos:{' '}
+                              <strong className="font-semibold text-[#00C805]">
+                                +{formatCurrency(summary.total_dividends, currency)}
+                              </strong>
+                            </>
+                          )}
                         </span>
                       )}
                     </div>
@@ -1146,8 +1155,10 @@ export default function App() {
                         </div>
                       </div>
                       <div>
-                        <div className="text-[#8c939a]">Dividendos</div>
-                        <div className="mt-0.5 font-semibold text-white tabular-nums">
+                        <div className="text-[#8c939a]">
+                          Dividendos{summary.auto_dividends_count ? ' (brutos)' : ''}
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[#00C805] tabular-nums">
                           {formatCurrency(summary.total_dividends, currency)}
                         </div>
                       </div>

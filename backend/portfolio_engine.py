@@ -231,6 +231,97 @@ def adjust_transactions_for_splits(
     return adjusted, applied_lists
 
 
+def synthesize_dividend_transactions(
+    adjusted_transactions: list[dict[str, Any]],
+    dividends_by_symbol: dict[str, list[dict[str, Any]]] | None,
+) -> list[dict[str, Any]]:
+    """
+    Estimate gross historical dividend payouts from split-adjusted BUY/SELL holdings
+    and Yahoo ex-dividend events.
+
+    - Only credits shares held strictly BEFORE each ex-dividend date (standard market rule).
+    - Skips any ex-date where the user already recorded a manual DIVIDEND within +/-20 days
+      so manual dividend entries are never double-counted.
+    """
+    if not dividends_by_symbol or not adjusted_transactions:
+        return []
+
+    today_str = date.today().isoformat()
+    ordered = sorted(adjusted_transactions, key=lambda t: (t["date"], t.get("id", 0)))
+
+    trades_by_sym: dict[str, list[dict[str, Any]]] = {}
+    manual_div_dates_by_sym: dict[str, list[date]] = {}
+    for tx in ordered:
+        sym = tx.get("symbol", "")
+        if not sym or sym == "CASH":
+            continue
+        if tx["type"] in {"BUY", "SELL"}:
+            trades_by_sym.setdefault(sym, []).append(tx)
+        elif tx["type"] == "DIVIDEND":
+            try:
+                manual_div_dates_by_sym.setdefault(sym, []).append(date.fromisoformat(str(tx["date"])[:10]))
+            except ValueError:
+                pass
+
+    synthesized: list[dict[str, Any]] = []
+    for sym, div_events in dividends_by_symbol.items():
+        sym_trades = trades_by_sym.get(sym)
+        if not sym_trades or not div_events:
+            continue
+        manual_dates = manual_div_dates_by_sym.get(sym, [])
+
+        for ev in sorted(div_events, key=lambda e: str(e.get("date", ""))):
+            ex_date_str = str(ev.get("date", ""))[:10]
+            per_share = float(ev.get("amount", 0) or 0)
+            if not ex_date_str or ex_date_str > today_str or per_share <= 0:
+                continue
+            try:
+                ex_dt = date.fromisoformat(ex_date_str)
+            except ValueError:
+                continue
+
+            # Skip if user already logged a manual dividend for this symbol around this date
+            if any(abs((md - ex_dt).days) <= 20 for md in manual_dates):
+                continue
+
+            # Compute exact split-adjusted shares held strictly BEFORE ex-dividend date
+            held_shares = 0.0
+            for tx in sym_trades:
+                tx_date = str(tx["date"])[:10]
+                if tx_date >= ex_date_str:
+                    break
+                sh = float(tx.get("shares", 0) or 0)
+                if tx["type"] == "BUY":
+                    held_shares += sh
+                elif tx["type"] == "SELL":
+                    held_shares = max(0.0, held_shares - sh)
+
+            if held_shares <= 1e-6:
+                continue
+
+            gross_amount = held_shares * per_share
+            if gross_amount < 1e-4:
+                continue
+
+            synthesized.append(
+                {
+                    "id": 0,
+                    "date": ex_date_str,
+                    "type": "DIVIDEND",
+                    "symbol": sym,
+                    "shares": round(held_shares, 6),
+                    "price": round(gross_amount, 4),
+                    "fee": 0.0,
+                    "currency": str(ev.get("currency") or "USD").strip() or "USD",
+                    "notes": "Dividendo automático (bruto)",
+                    "auto_dividend": True,
+                    "per_share": per_share,
+                }
+            )
+
+    return synthesized
+
+
 def compute_portfolio_state(
     transactions: list[dict[str, Any]],
     quotes: dict[str, dict[str, Any]],
@@ -238,6 +329,7 @@ def compute_portfolio_state(
     splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
     histories: dict[str, list[dict[str, Any]]] | None = None,
     to_usd_rates: dict[str, float] | None = None,
+    dividends_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Compute open positions, cash balance, realized/unrealized P&L, and summary metrics in USD -> display currency."""
     adjusted_txs, applied_splits = adjust_transactions_for_splits(
@@ -247,13 +339,15 @@ def compute_portfolio_state(
         histories=histories,
         to_usd_rates=to_usd_rates,
     )
-    ordered = sorted(adjusted_txs, key=lambda t: (t["date"], t.get("id", 0)))
+    auto_divs = synthesize_dividend_transactions(adjusted_txs, dividends_by_symbol)
+    ordered = sorted([*adjusted_txs, *auto_divs], key=lambda t: (t["date"], t.get("id", 0)))
     states: dict[str, PositionState] = {}
     cash_balance = 0.0
     total_deposited = 0.0
     total_withdrawn = 0.0
     total_dividends = 0.0
     total_realized_pnl = 0.0
+    auto_dividends_count = 0
 
     for tx in ordered:
         tx_type = tx["type"]
@@ -270,7 +364,10 @@ def compute_portfolio_state(
             cash_balance = max(0.0, cash_balance - price_usd)
             total_withdrawn += price_usd
         elif tx_type == "DIVIDEND":
-            cash_balance += price_usd
+            if tx.get("auto_dividend"):
+                auto_dividends_count += 1
+            else:
+                cash_balance += price_usd
             total_dividends += price_usd
             if sym and sym != "CASH":
                 st = states.setdefault(sym, PositionState(symbol=sym))
@@ -395,6 +492,7 @@ def compute_portfolio_state(
             "unrealized_pct": round(unrealized_total_pct, 2),
             "realized_pnl": round(total_realized_pnl * fx_rate, 2),
             "total_dividends": round(total_dividends * fx_rate, 2),
+            "auto_dividends_count": auto_dividends_count,
             "total_return": round(total_return * fx_rate, 2),
             "day_pnl": round(total_day_pnl * fx_rate, 2),
             "day_pnl_pct": round(day_pnl_pct, 2),
@@ -455,6 +553,7 @@ def compute_performance_series(
     splits_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
     quotes: dict[str, dict[str, Any]] | None = None,
     to_usd_rates: dict[str, float] | None = None,
+    dividends_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """
     Build an institutional Time-Weighted Return (TWR) comparison series of the portfolio vs benchmarks.
@@ -471,7 +570,8 @@ def compute_performance_series(
         histories=histories,
         to_usd_rates=to_usd_rates,
     )
-    ordered = sorted(adjusted_txs, key=lambda t: (t["date"], t.get("id", 0)))
+    auto_divs = synthesize_dividend_transactions(adjusted_txs, dividends_by_symbol)
+    ordered = sorted([*adjusted_txs, *auto_divs], key=lambda t: (t["date"], t.get("id", 0)))
     asset_txs = [t for t in ordered if t["type"] in {"BUY", "SELL", "DIVIDEND"}]
     first_buy_txs = [t for t in ordered if t["type"] in {"BUY", "SELL"}]
     first_tx_date = first_buy_txs[0]["date"] if first_buy_txs else None

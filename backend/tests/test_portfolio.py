@@ -92,6 +92,7 @@ def test_twr_performance_ignores_new_capital_inflows() -> None:
 def test_api_transactions_crud_and_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {})
     monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
+    monkeypatch.setattr(main.market_data, "get_dividends", lambda symbols: {})
     monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 1.0)
     monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
 
@@ -152,6 +153,7 @@ def test_import_spanish_csv_and_xlsx(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {})
     monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
+    monkeypatch.setattr(main.market_data, "get_dividends", lambda symbols: {})
     monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 1.0)
     monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
 
@@ -310,3 +312,64 @@ def test_unadjusted_split_history_cliff_is_repaired_without_touching_adjusted_sp
     # Portfolio total: 298 -> 298.75 (+0.25%), NEVER a fake -35% crash!
     assert perf["metrics"]["portfolio_return_pct"] == pytest.approx(0.25, abs=0.15)
     assert perf["metrics"]["max_drawdown_pct"] > -2.0
+
+
+def test_automatic_dividend_extraction_and_deduplication() -> None:
+    txs = [
+        {"id": 1, "date": "2025-01-02", "type": "BUY", "symbol": "AAPL", "shares": 10, "price": 100, "fee": 0, "currency": "USD"},
+        # Buy 10 more ON ex-dividend date 2025-02-10 -> only the first 10 shares qualify!
+        {"id": 2, "date": "2025-02-10", "type": "BUY", "symbol": "AAPL", "shares": 10, "price": 100, "fee": 0, "currency": "USD"},
+        # Manual dividend logged 2 days after May ex-date -> must NOT be double-counted!
+        {"id": 3, "date": "2025-05-12", "type": "DIVIDEND", "symbol": "AAPL", "shares": 0, "price": 18.0, "fee": 0, "currency": "USD"},
+        # Canadian stock paying CAD dividend
+        {"id": 4, "date": "2025-01-02", "type": "BUY", "symbol": "CSU.TO", "shares": 10, "price": 100, "fee": 0, "currency": "CAD"},
+    ]
+    quotes = {
+        "AAPL": {"price": 100.0, "previous_close": 100.0, "currency": "USD", "source": "yahoo"},
+        "CSU.TO": {"price": 100.0, "previous_close": 100.0, "currency": "CAD", "source": "yahoo"},
+    }
+    dividends = {
+        "AAPL": [
+            {"date": "2025-02-10", "amount": 1.0, "currency": "USD"},   # 10 shares * $1 = $10 auto
+            {"date": "2025-05-10", "amount": 1.0, "currency": "USD"},   # skipped (manual $18 on 2025-05-12)
+        ],
+        "CSU.TO": [
+            {"date": "2025-03-01", "amount": 2.0, "currency": "CAD"},   # 10 * 2 CAD * 0.70 = $14 USD auto
+        ],
+    }
+    to_usd = {"USD": 1.0, "CAD": 0.70}
+    res = portfolio_engine.compute_portfolio_state(
+        txs, quotes, fx_rate=1.0, to_usd_rates=to_usd, dividends_by_symbol=dividends
+    )
+    summary = res["summary"]
+    # Total dividends: $10 auto (AAPL Feb) + $18 manual (AAPL May) + $14 auto (CSU.TO Mar) = $42.00
+    assert summary["total_dividends"] == pytest.approx(42.0, abs=0.01)
+    assert summary["auto_dividends_count"] == 2
+    assert summary["total_return"] == pytest.approx(42.0, abs=0.01)
+    # Cash balance only receives manual dividend ($18), NOT auto virtual dividends!
+    assert summary["cash_balance"] == pytest.approx(18.0, abs=0.01)
+
+    # Verify TWR also includes automatic dividends
+    histories = {
+        "AAPL": [
+            {"ts": "2025-01-02", "close": 100.0},
+            {"ts": "2025-02-10", "close": 100.0},
+            {"ts": "2025-03-01", "close": 100.0},
+        ],
+        "CSU.TO": [
+            {"ts": "2025-01-02", "close": 100.0},
+            {"ts": "2025-02-10", "close": 100.0},
+            {"ts": "2025-03-01", "close": 100.0},
+        ],
+        "^GSPC": [
+            {"ts": "2025-01-02", "close": 1000.0},
+            {"ts": "2025-02-10", "close": 1000.0},
+            {"ts": "2025-03-01", "close": 1000.0},
+        ],
+    }
+    perf = portfolio_engine.compute_performance_series(
+        txs, histories, ["^GSPC"], timeframe="ALL", quotes=quotes, to_usd_rates=to_usd, dividends_by_symbol=dividends
+    )
+    # Prices are 100% flat, yet TWR is strictly positive purely from the automatic dividends!
+    assert perf["metrics"]["portfolio_return_pct"] > 0.8
+    assert perf["series"][-1]["total_pnl"] == pytest.approx(24.0, abs=0.05)

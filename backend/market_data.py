@@ -20,6 +20,7 @@ _META_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _HISTORY_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _DAILY_HISTORY_CACHE: dict[str, tuple[float, date, list[dict[str, Any]]]] = {}
 _SPLITS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_DIVIDENDS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _PROXY_CACHE: dict[str, str | None] = {}
 _FX_CACHE: dict[str, tuple[float, float]] = {}
 
@@ -27,6 +28,7 @@ QUOTE_TTL_SEC = 45.0
 DAILY_HISTORY_TTL_SEC = 900.0
 META_TTL_SEC = 3600.0 * 24
 SPLITS_TTL_SEC = 3600.0 * 12
+DIVIDENDS_TTL_SEC = 3600.0 * 12
 FX_TTL_SEC = 300.0
 
 _YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -675,21 +677,32 @@ def _fetch_scaled_proxy_history(
     return proxy_pts
 
 
-def _fetch_single_splits(sym: str) -> tuple[bool, list[dict[str, Any]]]:
+def _fetch_single_corporate_actions(
+    sym: str,
+) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch both split AND dividend events in a single Yahoo v8 chart call (zero extra latency)."""
     events_by_date: dict[str, dict[str, Any]] = {
         ev["date"]: dict(ev) for ev in KNOWN_SPLITS.get(sym, [])
     }
+    yahoo_split_dates: set[str] = set()
+    dividends_by_date: dict[str, dict[str, Any]] = {}
     fetched_ok = False
+    currency = "USD"
+
     try:
         resp = _HTTP_CLIENT.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-            params={"range": "max", "interval": "1mo", "events": "splits"},
+            params={"range": "max", "interval": "1mo", "events": "div,splits"},
             timeout=5.0,
         )
         if resp.status_code == 200:
             fetched_ok = True
-            res = (resp.json().get("chart", {}).get("result") or [None])[0]
-            raw_splits = ((res or {}).get("events") or {}).get("splits") or {}
+            res = (resp.json().get("chart", {}).get("result") or [None])[0] or {}
+            meta = res.get("meta") or {}
+            currency = str(meta.get("currency") or "USD").strip() or "USD"
+            events_obj = res.get("events") or {}
+
+            raw_splits = events_obj.get("splits") or {}
             for s in raw_splits.values():
                 num = _clean_float(s.get("numerator"))
                 den = _clean_float(s.get("denominator"))
@@ -700,21 +713,47 @@ def _fetch_single_splits(sym: str) -> tuple[bool, list[dict[str, Any]]]:
                 if 0.85 < ratio < 1.2:
                     continue
                 split_date = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+                yahoo_split_dates.add(split_date)
                 label = str(s.get("splitRatio") or f"{num:g}:{den:g}")
                 events_by_date[split_date] = {
                     "date": split_date,
                     "ratio": round(ratio, 6),
                     "label": label,
                 }
+
+            # Fallback-only splits (omitted by Yahoo, like HESAY 5:1) were NOT applied by Yahoo to historical dividends
+            unadjusted_splits = [
+                ev
+                for d, ev in events_by_date.items()
+                if d not in yahoo_split_dates and float(ev.get("ratio", 1.0)) > 0
+            ]
+
+            raw_divs = events_obj.get("dividends") or {}
+            for d_ev in raw_divs.values():
+                amount = _clean_float(d_ev.get("amount"))
+                ts_epoch = d_ev.get("date")
+                if amount is None or amount <= 0 or not ts_epoch:
+                    continue
+                div_date = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+                adj_amount = amount
+                for s_ev in unadjusted_splits:
+                    if str(s_ev["date"]) > div_date:
+                        adj_amount /= float(s_ev["ratio"])
+                dividends_by_date[div_date] = {
+                    "date": div_date,
+                    "amount": round(adj_amount, 6),
+                    "currency": currency,
+                }
     except Exception:
         fetched_ok = False
 
-    events = sorted(events_by_date.values(), key=lambda e: e["date"])
-    return fetched_ok, events
+    splits = sorted(events_by_date.values(), key=lambda e: e["date"])
+    dividends = sorted(dividends_by_date.values(), key=lambda e: e["date"])
+    return fetched_ok, splits, dividends
 
 
 def get_splits(symbols: list[str]) -> dict[str, list[dict[str, Any]]]:
-    """Fetch stock split events concurrently for a list of ticker symbols."""
+    """Fetch stock split events concurrently (also warms the dividend cache in the same request)."""
     clean_symbols = sorted({s.upper().strip() for s in symbols if s and s != "CASH"})
     if not clean_symbols:
         return {}
@@ -734,16 +773,57 @@ def get_splits(symbols: list[str]) -> dict[str, list[dict[str, Any]]]:
     if missing:
         workers = min(10, len(missing))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_fetch_single_splits, sym): sym for sym in missing}
+            futures = {pool.submit(_fetch_single_corporate_actions, sym): sym for sym in missing}
             for fut, sym in futures.items():
                 try:
-                    fetched_ok, events = fut.result()
+                    fetched_ok, splits, dividends = fut.result()
                 except Exception:
-                    fetched_ok, events = False, []
-                results[sym] = events
+                    fetched_ok, splits, dividends = False, [], []
+                results[sym] = splits
                 with _CACHE_LOCK:
-                    cache_ts = time.time() if fetched_ok else (time.time() - SPLITS_TTL_SEC + 60.0)
-                    _SPLITS_CACHE[sym] = (cache_ts, events)
+                    now_ts = time.time()
+                    s_ts = now_ts if fetched_ok else (now_ts - SPLITS_TTL_SEC + 60.0)
+                    d_ts = now_ts if fetched_ok else (now_ts - DIVIDENDS_TTL_SEC + 60.0)
+                    _SPLITS_CACHE[sym] = (s_ts, splits)
+                    _DIVIDENDS_CACHE[sym] = (d_ts, dividends)
+
+    return results
+
+
+def get_dividends(symbols: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Fetch historical gross dividend events per share concurrently (usually a 0ms cache hit after get_splits)."""
+    clean_symbols = sorted({s.upper().strip() for s in symbols if s and s != "CASH"})
+    if not clean_symbols:
+        return {}
+
+    now = time.time()
+    results: dict[str, list[dict[str, Any]]] = {}
+    missing: list[str] = []
+
+    with _CACHE_LOCK:
+        for sym in clean_symbols:
+            cached = _DIVIDENDS_CACHE.get(sym)
+            if cached and now - cached[0] < DIVIDENDS_TTL_SEC:
+                results[sym] = cached[1]
+            else:
+                missing.append(sym)
+
+    if missing:
+        workers = min(10, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_fetch_single_corporate_actions, sym): sym for sym in missing}
+            for fut, sym in futures.items():
+                try:
+                    fetched_ok, splits, dividends = fut.result()
+                except Exception:
+                    fetched_ok, splits, dividends = False, [], []
+                results[sym] = dividends
+                with _CACHE_LOCK:
+                    now_ts = time.time()
+                    s_ts = now_ts if fetched_ok else (now_ts - SPLITS_TTL_SEC + 60.0)
+                    d_ts = now_ts if fetched_ok else (now_ts - DIVIDENDS_TTL_SEC + 60.0)
+                    _SPLITS_CACHE[sym] = (s_ts, splits)
+                    _DIVIDENDS_CACHE[sym] = (d_ts, dividends)
 
     return results
 

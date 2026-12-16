@@ -70,6 +70,7 @@ export interface PortfolioSummary {
   unrealized_pct: number
   realized_pnl: number
   total_dividends: number
+  auto_dividends_count?: number
   total_return: number
   day_pnl: number
   day_pnl_pct: number
