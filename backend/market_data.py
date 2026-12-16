@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import math
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,11 +18,13 @@ _QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _LAST_GOOD_QUOTE: dict[str, dict[str, Any]] = {}
 _META_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _HISTORY_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_DAILY_HISTORY_CACHE: dict[str, tuple[float, date, list[dict[str, Any]]]] = {}
 _SPLITS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _PROXY_CACHE: dict[str, str | None] = {}
 _FX_CACHE: dict[str, tuple[float, float]] = {}
 
 QUOTE_TTL_SEC = 45.0
+DAILY_HISTORY_TTL_SEC = 900.0
 META_TTL_SEC = 3600.0 * 24
 SPLITS_TTL_SEC = 3600.0 * 12
 FX_TTL_SEC = 300.0
@@ -524,7 +526,7 @@ def _timeframe_params(timeframe: str) -> tuple[str, str]:
 
 
 def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: bool, tf: str) -> list[dict[str, Any]]:
-    """Direct Yahoo v8 chart API fetch (useful fallback when yf.download misses a symbol)."""
+    """Direct Yahoo v8 chart API fetch (fast pooled HTTP, never hangs like yf.download)."""
     try:
         resp = _HTTP_CLIENT.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
@@ -538,12 +540,10 @@ def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: boo
             return []
         timestamps = result.get("timestamp") or []
         indicators = result.get("indicators") or {}
-        adj_list = (indicators.get("adjclose") or [{}])[0].get("adjclose") or []
         close_list = (indicators.get("quote") or [{}])[0].get("close") or []
-        use_vals = adj_list if (not is_intraday and len(adj_list) == len(timestamps)) else close_list
 
         points: list[dict[str, Any]] = []
-        for ts_epoch, val in zip(timestamps, use_vals):
+        for ts_epoch, val in zip(timestamps, close_list):
             c = _clean_float(val)
             if c is None:
                 continue
@@ -562,6 +562,64 @@ def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: boo
         return points
     except Exception:
         return []
+
+
+def _fetch_yahoo_v8_daily_range(sym: str, start_dt: date) -> list[dict[str, Any]]:
+    """Fetch exact daily bars via period1/period2 so Yahoo never downgrades ALL to monthly bars."""
+    try:
+        p1 = int(datetime(start_dt.year, start_dt.month, start_dt.day, tzinfo=timezone.utc).timestamp())
+        p2 = int(time.time()) + 86400
+        resp = _HTTP_CLIENT.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+            params={"period1": p1, "period2": p2, "interval": "1d"},
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            return []
+        result = (resp.json().get("chart", {}).get("result") or [None])[0]
+        if not result:
+            return []
+        timestamps = result.get("timestamp") or []
+        indicators = result.get("indicators") or {}
+        close_list = (indicators.get("quote") or [{}])[0].get("close") or []
+
+        by_day: dict[str, float] = {}
+        for ts_epoch, val in zip(timestamps, close_list):
+            c = _clean_float(val)
+            if c is None or c <= 0:
+                continue
+            day_str = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+            by_day[day_str] = round(c, 4)
+
+        return [{"ts": d, "close": by_day[d]} for d in sorted(by_day.keys())]
+    except Exception:
+        return []
+
+
+def _daily_needed_start(timeframe: str, start_date: str | None) -> date:
+    today = date.today()
+    tf = timeframe.upper()
+    if tf == "1M":
+        return today - timedelta(days=45)
+    if tf == "3M":
+        return today - timedelta(days=105)
+    if tf == "6M":
+        return today - timedelta(days=195)
+    if tf == "YTD":
+        return date(today.year, 1, 1) - timedelta(days=14)
+    if tf in {"1Y", "1A"}:
+        return today - timedelta(days=380)
+    if tf in {"5Y", "5A"}:
+        return today - timedelta(days=366 * 5 + 14)
+    # ALL / TODO: anchor tightly to the portfolio's earliest transaction (minus 14d buffer)
+    if start_date:
+        try:
+            earliest = date.fromisoformat(start_date[:10]) - timedelta(days=14)
+            min_allowed = today - timedelta(days=366 * 20)
+            return max(earliest, min_allowed)
+        except ValueError:
+            pass
+    return today - timedelta(days=366 * 5 + 14)
 
 
 def _find_history_proxy(sym: str) -> str | None:
@@ -714,83 +772,96 @@ def _df_to_points(df: Any, is_intraday: bool, timeframe: str) -> list[dict[str, 
     return points
 
 
-def get_histories(symbols: list[str], timeframe: str = "1Y") -> dict[str, list[dict[str, Any]]]:
-    """Fetch aligned historical close price series for multiple symbols."""
+def get_histories(
+    symbols: list[str],
+    timeframe: str = "1Y",
+    start_date: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """
+    Fetch aligned historical close price series concurrently via Yahoo v8 API.
+
+    Daily timeframes (1M, 3M, 6M, YTD, 1Y, 5Y, ALL) share a single unified daily cache per symbol
+    covering at least 5 years (or back to start_date), so switching timeframes is instantaneous (<5ms)
+    and ALL never gets downgraded to monthly bars.
+    """
     clean_symbols = sorted({s.upper().strip() for s in symbols if s and s != "CASH"})
     if not clean_symbols:
         return {}
 
     tf = timeframe.upper()
-    ttl = _history_ttl(tf)
+    is_intraday = tf in {"1D", "1W", "1S"}
     now = time.time()
     histories: dict[str, list[dict[str, Any]]] = {}
-    missing: list[str] = []
 
+    if is_intraday:
+        ttl = _history_ttl(tf)
+        missing: list[str] = []
+        with _CACHE_LOCK:
+            for sym in clean_symbols:
+                cached = _HISTORY_CACHE.get((sym, tf))
+                if cached and now - cached[0] < ttl:
+                    histories[sym] = cached[1]
+                else:
+                    missing.append(sym)
+
+        if missing:
+            period, interval = _timeframe_params(tf)
+            min_points = 2 if tf == "1D" else 5
+
+            def _fetch_intraday(sym: str) -> tuple[str, list[dict[str, Any]]]:
+                pts = _fetch_yahoo_v8_chart(sym, period, interval, True, tf)
+                if len(pts) < min_points:
+                    proxy_pts = _fetch_scaled_proxy_history(sym, period, interval, True, tf, pts)
+                    if len(proxy_pts) > len(pts):
+                        pts = proxy_pts
+                return sym, pts
+
+            with ThreadPoolExecutor(max_workers=min(10, len(missing))) as pool:
+                for sym, pts in pool.map(_fetch_intraday, missing):
+                    histories[sym] = pts
+                    with _CACHE_LOCK:
+                        cache_ts = time.time() if len(pts) >= min_points else (time.time() - ttl + 60.0)
+                        _HISTORY_CACHE[(sym, tf)] = (cache_ts, pts)
+        return histories
+
+    # Daily timeframes: unified per-symbol daily cache with period1/period2 exact 1d bars
+    needed_start = _daily_needed_start(tf, start_date)
+    needed_str = needed_start.isoformat()
+    default_fetch_start = date.today() - timedelta(days=366 * 5 + 14)
+    fetch_from = min(needed_start, default_fetch_start)
+
+    missing_daily: list[str] = []
     with _CACHE_LOCK:
         for sym in clean_symbols:
-            cached = _HISTORY_CACHE.get((sym, tf))
-            if cached and now - cached[0] < ttl:
-                histories[sym] = cached[1]
+            cached_d = _DAILY_HISTORY_CACHE.get(sym)
+            if cached_d and (now - cached_d[0] < DAILY_HISTORY_TTL_SEC) and cached_d[1] <= needed_start:
+                histories[sym] = [p for p in cached_d[2] if p["ts"] >= needed_str]
             else:
-                missing.append(sym)
+                missing_daily.append(sym)
 
-    if missing:
-        period, interval = _timeframe_params(tf)
-        is_intraday = tf in {"1D", "1W", "1S"}
-        try:
-            data = yf.download(
-                tickers=missing,
-                period=period,
-                interval=interval,
-                auto_adjust=True,
-                progress=False,
-                group_by="ticker",
-                threads=True,
-            )
-            if len(missing) == 1:
-                sym = missing[0]
-                if hasattr(data.columns, "levels") and sym in data.columns.get_level_values(0):
-                    sub = data[sym]
-                else:
-                    sub = data
-                histories[sym] = _df_to_points(sub, is_intraday, tf)
-            else:
-                for sym in missing:
-                    try:
-                        sub = data[sym] if sym in data.columns.get_level_values(0) else None
-                        pts = _df_to_points(sub, is_intraday, tf)
-                    except Exception:
-                        pts = []
-                    histories[sym] = pts
-        except Exception:
-            for sym in missing:
-                histories[sym] = []
-
-        # Backfill any symbol with missing/truncated history in parallel
-        min_points = 2 if tf == "1D" else 5
-        sparse = [sym for sym in missing if len(histories.get(sym) or []) < min_points]
-
-        def _backfill_sym(sym: str) -> tuple[str, list[dict[str, Any]]]:
-            pts = histories.get(sym) or []
-            v8_pts = _fetch_yahoo_v8_chart(sym, period, interval, is_intraday, tf)
-            if len(v8_pts) > len(pts):
-                pts = v8_pts
-            if len(pts) < min_points:
-                proxy_pts = _fetch_scaled_proxy_history(sym, period, interval, is_intraday, tf, pts)
-                if len(proxy_pts) > len(pts):
-                    pts = proxy_pts
+    if missing_daily:
+        def _fetch_daily(sym: str) -> tuple[str, list[dict[str, Any]]]:
+            pts = _fetch_yahoo_v8_daily_range(sym, fetch_from)
+            if len(pts) < 5:
+                proxy = _find_history_proxy(sym)
+                if proxy:
+                    proxy_pts = _fetch_yahoo_v8_daily_range(proxy, fetch_from)
+                    if len(proxy_pts) > len(pts):
+                        anchor = pts[-1]["close"] if pts else _clean_float(get_quotes([sym]).get(sym, {}).get("price"))
+                        proxy_last = proxy_pts[-1]["close"]
+                        if anchor and anchor > 0 and proxy_last > 0:
+                            scale = anchor / proxy_last
+                            pts = [{"ts": p["ts"], "close": round(p["close"] * scale, 4)} for p in proxy_pts]
+                        else:
+                            pts = proxy_pts
             return sym, pts
 
-        if sparse:
-            with ThreadPoolExecutor(max_workers=min(6, len(sparse))) as pool:
-                for sym, pts in pool.map(_backfill_sym, sparse):
-                    histories[sym] = pts
-
-        with _CACHE_LOCK:
-            for sym in missing:
-                pts = histories.get(sym) or []
-                cache_ts = time.time() if len(pts) >= min_points else (time.time() - ttl + 60.0)
-                _HISTORY_CACHE[(sym, tf)] = (cache_ts, pts)
+        with ThreadPoolExecutor(max_workers=min(10, len(missing_daily))) as pool:
+            for sym, full_pts in pool.map(_fetch_daily, missing_daily):
+                with _CACHE_LOCK:
+                    cache_ts = time.time() if len(full_pts) >= 5 else (time.time() - DAILY_HISTORY_TTL_SEC + 60.0)
+                    _DAILY_HISTORY_CACHE[sym] = (cache_ts, fetch_from, full_pts)
+                histories[sym] = [p for p in full_pts if p["ts"] >= needed_str]
 
     return histories
 

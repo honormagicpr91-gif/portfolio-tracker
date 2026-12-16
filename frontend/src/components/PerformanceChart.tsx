@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   Line,
   LineChart,
@@ -137,6 +137,10 @@ export const PerformanceChart: React.FC<Props> = ({
   const [hoveredPoint, setHoveredPoint] = useState<PerformancePoint | null>(null)
   const [customTicker, setCustomTicker] = useState('')
   const [addingBench, setAddingBench] = useState(false)
+
+  useEffect(() => {
+    setHoveredPoint(null)
+  }, [timeframe, performance])
 
   const series = performance?.series ?? []
   const metrics = performance?.metrics
@@ -321,7 +325,13 @@ export const PerformanceChart: React.FC<Props> = ({
       </div>
 
       {/* Main Gridless Robinhood Chart */}
-      <div className="mt-4 h-[235px] w-full sm:mt-5 sm:h-[315px]">
+      <div className="relative mt-4 h-[235px] w-full sm:mt-5 sm:h-[315px]">
+        {loading && series.length > 0 && (
+          <div className="pointer-events-none absolute right-2 top-1 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417]/90 px-2.5 py-1 text-[11px] font-medium text-[#9ba3ab]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#00C805]" />
+            Calculando...
+          </div>
+        )}
         {loading && series.length === 0 ? (
           <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
             Cargando gráfica de mercado...
@@ -331,6 +341,7 @@ export const PerformanceChart: React.FC<Props> = ({
             Registra al menos una compra de acciones para visualizar la gráfica histórica.
           </div>
         ) : (
+          <div className={`h-full w-full transition-opacity duration-150 ${loading ? 'opacity-50' : 'opacity-100'}`}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
               data={series}
@@ -372,7 +383,7 @@ export const PerformanceChart: React.FC<Props> = ({
 
               {chartMode === 'value' ? (
                 <Line
-                  type="monotone"
+                  type="linear"
                   dataKey="portfolio_value"
                   stroke={liveStrokeColor}
                   strokeWidth={2}
@@ -390,7 +401,7 @@ export const PerformanceChart: React.FC<Props> = ({
                   {selectedBenchmarks.map((bSym, idx) => (
                     <Line
                       key={bSym}
-                      type="monotone"
+                      type="linear"
                       dataKey={bSym}
                       name={bSym}
                       stroke={BENCHMARK_COLORS[idx % BENCHMARK_COLORS.length]}
@@ -403,7 +414,7 @@ export const PerformanceChart: React.FC<Props> = ({
                     />
                   ))}
                   <Line
-                    type="monotone"
+                    type="linear"
                     dataKey="portfolio_pct"
                     name="portfolio_pct"
                     stroke={liveStrokeColor}
@@ -421,6 +432,7 @@ export const PerformanceChart: React.FC<Props> = ({
               )}
             </LineChart>
           </ResponsiveContainer>
+          </div>
         )}
       </div>
 

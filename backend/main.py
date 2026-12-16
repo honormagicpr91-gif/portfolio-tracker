@@ -324,7 +324,9 @@ def get_performance(
         {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
     )
     all_symbols = sorted(set(asset_symbols) | set(bench_list))
-    histories = market_data.get_histories(all_symbols, timeframe=timeframe)
+    trade_dates = [t["date"] for t in txs if t["type"] in {"BUY", "SELL"} and t.get("date")]
+    first_tx_date = min(trade_dates) if trade_dates else None
+    histories = market_data.get_histories(all_symbols, timeframe=timeframe, start_date=first_tx_date)
     splits = market_data.get_splits(asset_symbols)
     quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
     fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
@@ -367,7 +369,9 @@ def get_asset_detail(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
-    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe)
+    trade_dates = [t["date"] for t in txs if t["type"] in {"BUY", "SELL"} and t.get("date")]
+    first_tx_date = min(trade_dates) if trade_dates else None
+    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe, start_date=first_tx_date)
     splits = market_data.get_splits([clean_sym])
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
     adjusted_txs, applied_splits = portfolio_engine.adjust_transactions_for_splits(

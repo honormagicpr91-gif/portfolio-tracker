@@ -180,16 +180,23 @@ export default function App() {
     }
   }, [currentUser, activePortfolioId])
 
+  const perfReqIdRef = useRef(0)
+
   const loadPerformance = useCallback(async () => {
     if (!currentUser || !activePortfolioId) return
+    const reqId = ++perfReqIdRef.current
     setLoadingPerf(true)
     try {
       const perf = await api.getPerformance(timeframe, selectedBenchmarks, activePortfolioId)
-      setPerformance(perf)
+      if (reqId === perfReqIdRef.current) {
+        setPerformance(perf)
+      }
     } catch {
       // handled gracefully in chart empty state
     } finally {
-      setLoadingPerf(false)
+      if (reqId === perfReqIdRef.current) {
+        setLoadingPerf(false)
+      }
     }
   }, [currentUser, activePortfolioId, timeframe, selectedBenchmarks])
 
