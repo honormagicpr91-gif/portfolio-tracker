@@ -6,6 +6,7 @@ import type { Settings } from '../types'
 interface Props {
   settings: Settings
   hasTransactions: boolean
+  portfolioId?: number | null
   onClose: () => void
   onUpdated: () => Promise<void>
   onRequestClearPortfolio: () => void
@@ -14,6 +15,7 @@ interface Props {
 export const SettingsModal: React.FC<Props> = ({
   settings,
   hasTransactions,
+  portfolioId,
   onClose,
   onUpdated,
   onRequestClearPortfolio,
@@ -42,7 +44,7 @@ export const SettingsModal: React.FC<Props> = ({
   const handleSeed = async () => {
     setSaving(true)
     try {
-      await api.seedDemo()
+      await api.seedDemo(portfolioId)
       await onUpdated()
       onClose()
     } finally {

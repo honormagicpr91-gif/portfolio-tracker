@@ -69,6 +69,10 @@ class BenchmarkIn(BaseModel):
     name: str = ""
 
 
+class PortfolioNameIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+
 class ImportTextIn(BaseModel):
     text: str
     filename: str = "pasted.csv"
@@ -192,15 +196,71 @@ def auth_logout(request: Request, response: Response) -> dict[str, bool]:
 
 
 # ---------------------------------------------------------------------------
-# Portfolio & Market Endpoints (strictly scoped per logged-in user)
+# Multi-Portfolio Management (per logged-in user)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/portfolios")
+def list_user_portfolios(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, Any]]:
+    return db.list_portfolios(user_id=user["id"])
+
+
+@app.post("/api/portfolios", status_code=201)
+def create_user_portfolio(
+    payload: PortfolioNameIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        return db.create_portfolio(user_id=user["id"], name=payload.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/portfolios/{portfolio_id}")
+def rename_user_portfolio(
+    portfolio_id: int,
+    payload: PortfolioNameIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        updated = db.rename_portfolio(user_id=user["id"], portfolio_id=portfolio_id, name=payload.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Portafolio no encontrado")
+    return updated
+
+
+@app.delete("/api/portfolios/{portfolio_id}")
+def delete_user_portfolio(
+    portfolio_id: int,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    try:
+        deleted = db.delete_portfolio(user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Portafolio no encontrado")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Portfolio & Market Endpoints (strictly scoped per logged-in user + portfolio_id)
 # ---------------------------------------------------------------------------
 
 
 @app.get("/api/portfolio")
-def get_portfolio(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+def get_portfolio(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
     uid = user["id"]
     settings = db.get_settings(user_id=uid)
-    txs = db.list_transactions(user_id=uid)
+    try:
+        txs = db.list_transactions(user_id=uid, portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     symbols = portfolio_engine.get_open_symbols(txs)
     all_asset_symbols = sorted(
         {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
@@ -232,11 +292,15 @@ def get_portfolio(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any
 def get_performance(
     timeframe: str = Query(default="1Y"),
     benchmarks: str = Query(default="^GSPC"),
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     uid = user["id"]
     settings = db.get_settings(user_id=uid)
-    txs = db.list_transactions(user_id=uid)
+    try:
+        txs = db.list_transactions(user_id=uid, portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     bench_list = [b.strip().upper() for b in benchmarks.split(",") if b.strip()] or ["^GSPC"]
     asset_symbols = sorted(
         {t["symbol"] for t in txs if t["type"] in {"BUY", "SELL"} and t["symbol"] != "CASH"}
@@ -267,13 +331,21 @@ def get_asset_detail(
     symbol: str,
     timeframe: str = Query(default="1Y"),
     benchmark: str = Query(default="^GSPC"),
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     uid = user["id"]
     clean_sym = symbol.upper().strip()
     clean_bench = benchmark.upper().strip() or "^GSPC"
     settings = db.get_settings(user_id=uid)
-    txs = [t for t in db.list_transactions(user_id=uid) if t["symbol"] == clean_sym]
+    try:
+        txs = [
+            t
+            for t in db.list_transactions(user_id=uid, portfolio_id=portfolio_id)
+            if t["symbol"] == clean_sym
+        ]
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
     histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe)
     splits = market_data.get_splits([clean_sym])
@@ -338,17 +410,28 @@ def get_asset_profile(
 
 
 @app.get("/api/transactions")
-def list_transactions(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, Any]]:
-    return db.list_transactions(user_id=user["id"])
+def list_transactions(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> list[dict[str, Any]]:
+    try:
+        return db.list_transactions(user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/transactions", status_code=201)
 def create_transaction(
     payload: TransactionIn,
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     try:
-        return db.create_transaction(payload.model_dump(), user_id=user["id"])
+        return db.create_transaction(
+            payload.model_dump(),
+            user_id=user["id"],
+            portfolio_id=portfolio_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -357,10 +440,16 @@ def create_transaction(
 def update_transaction(
     tx_id: int,
     payload: TransactionIn,
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     try:
-        updated = db.update_transaction(tx_id, payload.model_dump(), user_id=user["id"])
+        updated = db.update_transaction(
+            tx_id,
+            payload.model_dump(),
+            user_id=user["id"],
+            portfolio_id=portfolio_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not updated:
@@ -371,22 +460,39 @@ def update_transaction(
 @app.delete("/api/transactions/{tx_id}")
 def delete_transaction(
     tx_id: int,
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, bool]:
-    if not db.delete_transaction(tx_id, user_id=user["id"]):
+    try:
+        deleted = db.delete_transaction(tx_id, user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not deleted:
         raise HTTPException(status_code=404, detail="Transacción no encontrada")
     return {"deleted": True}
 
 
 @app.post("/api/transactions/seed")
-def seed_transactions(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-    created = db.seed_demo_transactions(user_id=user["id"])
+def seed_transactions(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        created = db.seed_demo_transactions(user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"seeded": len(created)}
 
 
 @app.delete("/api/transactions")
-def clear_all_transactions(user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    db.clear_transactions(user_id=user["id"])
+def clear_all_transactions(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    try:
+        db.clear_transactions(user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"cleared": True}
 
 
@@ -410,6 +516,7 @@ def preview_import_text(
 @app.post("/api/import/commit")
 def commit_import(
     payload: ImportCommitIn,
+    portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, int]:
     try:
@@ -417,6 +524,7 @@ def commit_import(
             [row.model_dump() for row in payload.rows],
             replace=payload.replace,
             user_id=user["id"],
+            portfolio_id=portfolio_id,
         )
         return {"imported": count}
     except ValueError as exc:

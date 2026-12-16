@@ -177,9 +177,20 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS transactions (
                     id SERIAL PRIMARY KEY,
                     user_id INTEGER NOT NULL DEFAULT 1,
+                    portfolio_id INTEGER,
                     date TEXT NOT NULL,
                     type TEXT NOT NULL,
                     symbol TEXT NOT NULL,
@@ -192,8 +203,12 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS portfolio_id INTEGER")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions (user_id, date, id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tx_user_portfolio_date ON transactions (user_id, portfolio_id, date, id)"
             )
             conn.execute(
                 """
@@ -251,9 +266,20 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS transactions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL DEFAULT 1,
+                    portfolio_id INTEGER,
                     date TEXT NOT NULL,
                     type TEXT NOT NULL,
                     symbol TEXT NOT NULL,
@@ -266,12 +292,17 @@ def init_db() -> None:
                 )
                 """
             )
-            # Migrate legacy SQLite transactions table if user_id column was missing
+            # Migrate legacy SQLite transactions table if user_id or portfolio_id column was missing
             tx_cols = {r["name"] for r in _fetchall(conn, "PRAGMA table_info(transactions)")}
             if "user_id" not in tx_cols:
                 conn.execute("ALTER TABLE transactions ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+            if "portfolio_id" not in tx_cols:
+                conn.execute("ALTER TABLE transactions ADD COLUMN portfolio_id INTEGER")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions (user_id, date, id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tx_user_portfolio_date ON transactions (user_id, portfolio_id, date, id)"
             )
             conn.execute(
                 """
@@ -327,6 +358,43 @@ def init_db() -> None:
 
             # Ensure user 1 defaults exist for local legacy transactions
             _seed_user_defaults(conn, 1)
+
+        # Backfill primary portfolio for all existing users & any legacy transactions (both Postgres & SQLite)
+        user_rows = _fetchall(conn, "SELECT id, display_name FROM users ORDER BY id ASC")
+        known_uids = {int(r["id"]): str(r["display_name"] or "Portafolio Principal") for r in user_rows}
+        tx_uid_rows = _fetchall(conn, "SELECT DISTINCT user_id FROM transactions WHERE portfolio_id IS NULL")
+        for r in tx_uid_rows:
+            uid = int(r["user_id"])
+            known_uids.setdefault(uid, "Portafolio Principal")
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for uid, default_name in known_uids.items():
+            existing_p = _fetchone(
+                conn,
+                "SELECT id FROM portfolios WHERE user_id = ? ORDER BY id ASC LIMIT 1",
+                (uid,),
+            )
+            if existing_p:
+                pid = int(existing_p["id"])
+            else:
+                if is_postgres():
+                    prow = _fetchone(
+                        conn,
+                        "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?) RETURNING id",
+                        (uid, default_name, now_iso),
+                    )
+                    assert prow is not None
+                    pid = int(prow["id"])
+                else:
+                    cur = conn.execute(
+                        "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?)",
+                        (uid, default_name, now_iso),
+                    )
+                    pid = int(cur.lastrowid)
+            conn.execute(
+                _q("UPDATE transactions SET portfolio_id = ? WHERE user_id = ? AND portfolio_id IS NULL"),
+                (pid, uid),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +463,31 @@ def create_user(username: str, display_name: str, password: str) -> dict[str, An
             assert row is not None
 
         _seed_user_defaults(conn, user_id)
+        # Ensure new user has a primary portfolio (and inherits legacy unassigned tx if first user)
+        existing_p = _fetchone(
+            conn,
+            "SELECT id FROM portfolios WHERE user_id = ? ORDER BY id ASC LIMIT 1",
+            (user_id,),
+        )
+        if not existing_p:
+            if is_postgres():
+                prow = _fetchone(
+                    conn,
+                    "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?) RETURNING id",
+                    (user_id, clean_name or "Portafolio Principal", now_iso),
+                )
+                assert prow is not None
+                pid = int(prow["id"])
+            else:
+                cur = conn.execute(
+                    "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?)",
+                    (user_id, clean_name or "Portafolio Principal", now_iso),
+                )
+                pid = int(cur.lastrowid)
+            conn.execute(
+                _q("UPDATE transactions SET portfolio_id = ? WHERE user_id = ? AND portfolio_id IS NULL"),
+                (pid, user_id),
+            )
         return {
             "id": int(row["id"]),
             "username": row["username"],
@@ -472,16 +565,174 @@ def delete_session(token: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Transactions (scoped per user_id)
+# Portfolios (multiple independent portfolios per user)
 # ---------------------------------------------------------------------------
 
 
-def list_transactions(user_id: int = 1) -> list[dict[str, Any]]:
+def _ensure_default_portfolio_conn(conn: Any, user_id: int) -> int:
+    row = _fetchone(
+        conn,
+        "SELECT id FROM portfolios WHERE user_id = ? ORDER BY id ASC LIMIT 1",
+        (user_id,),
+    )
+    if row:
+        return int(row["id"])
+    u = _fetchone(conn, "SELECT display_name FROM users WHERE id = ?", (user_id,))
+    name = (u["display_name"] if u and u.get("display_name") else None) or "Portafolio Principal"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if is_postgres():
+        prow = _fetchone(
+            conn,
+            "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?) RETURNING id",
+            (user_id, name, now_iso),
+        )
+        assert prow is not None
+        return int(prow["id"])
+    cur = conn.execute(
+        "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?)",
+        (user_id, name, now_iso),
+    )
+    return int(cur.lastrowid)
+
+
+def _resolve_portfolio_id_conn(conn: Any, user_id: int, portfolio_id: int | None) -> int:
+    if portfolio_id is not None:
+        row = _fetchone(
+            conn,
+            "SELECT id FROM portfolios WHERE id = ? AND user_id = ?",
+            (int(portfolio_id), user_id),
+        )
+        if not row:
+            raise ValueError("Portafolio no encontrado para este usuario.")
+        return int(row["id"])
+    return _ensure_default_portfolio_conn(conn, user_id)
+
+
+def list_portfolios(user_id: int = 1) -> list[dict[str, Any]]:
     with get_conn() as conn:
+        _ensure_default_portfolio_conn(conn, user_id)
+        rows = _fetchall(
+            conn,
+            """
+            SELECT p.id, p.name, p.created_at, COUNT(t.id) AS transaction_count
+            FROM portfolios p
+            LEFT JOIN transactions t ON t.portfolio_id = p.id AND t.user_id = p.user_id
+            WHERE p.user_id = ?
+            GROUP BY p.id, p.name, p.created_at
+            ORDER BY p.id ASC
+            """,
+            (user_id,),
+        )
+        return [
+            {
+                "id": int(r["id"]),
+                "name": str(r["name"]),
+                "created_at": str(r["created_at"]),
+                "transaction_count": int(r["transaction_count"]),
+            }
+            for r in rows
+        ]
+
+
+def create_portfolio(user_id: int, name: str) -> dict[str, Any]:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("El nombre del portafolio es obligatorio.")
+    if len(clean_name) > 60:
+        clean_name = clean_name[:60]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        if is_postgres():
+            row = _fetchone(
+                conn,
+                "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?) RETURNING id, name, created_at",
+                (user_id, clean_name, now_iso),
+            )
+            assert row is not None
+            return {
+                "id": int(row["id"]),
+                "name": str(row["name"]),
+                "created_at": str(row["created_at"]),
+                "transaction_count": 0,
+            }
+        cur = conn.execute(
+            "INSERT INTO portfolios (user_id, name, created_at) VALUES (?, ?, ?)",
+            (user_id, clean_name, now_iso),
+        )
+        return {
+            "id": int(cur.lastrowid),
+            "name": clean_name,
+            "created_at": now_iso,
+            "transaction_count": 0,
+        }
+
+
+def rename_portfolio(user_id: int, portfolio_id: int, name: str) -> dict[str, Any] | None:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("El nombre del portafolio es obligatorio.")
+    if len(clean_name) > 60:
+        clean_name = clean_name[:60]
+    with get_conn() as conn:
+        existing = _fetchone(
+            conn,
+            "SELECT id, created_at FROM portfolios WHERE id = ? AND user_id = ?",
+            (portfolio_id, user_id),
+        )
+        if not existing:
+            return None
+        conn.execute(
+            _q("UPDATE portfolios SET name = ? WHERE id = ? AND user_id = ?"),
+            (clean_name, portfolio_id, user_id),
+        )
+        cnt = _fetchone(
+            conn,
+            "SELECT COUNT(*) AS cnt FROM transactions WHERE user_id = ? AND portfolio_id = ?",
+            (user_id, portfolio_id),
+        )
+        return {
+            "id": int(existing["id"]),
+            "name": clean_name,
+            "created_at": str(existing["created_at"]),
+            "transaction_count": int(cnt["cnt"]) if cnt else 0,
+        }
+
+
+def delete_portfolio(user_id: int, portfolio_id: int) -> bool:
+    with get_conn() as conn:
+        existing = _fetchone(
+            conn,
+            "SELECT id FROM portfolios WHERE id = ? AND user_id = ?",
+            (portfolio_id, user_id),
+        )
+        if not existing:
+            return False
+        all_p = _fetchall(conn, "SELECT id FROM portfolios WHERE user_id = ?", (user_id,))
+        if len(all_p) <= 1:
+            raise ValueError("Debes mantener al menos un portafolio en tu cuenta.")
+        conn.execute(
+            _q("DELETE FROM transactions WHERE user_id = ? AND portfolio_id = ?"),
+            (user_id, portfolio_id),
+        )
+        conn.execute(
+            _q("DELETE FROM portfolios WHERE id = ? AND user_id = ?"),
+            (portfolio_id, user_id),
+        )
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Transactions (scoped per user_id + portfolio_id)
+# ---------------------------------------------------------------------------
+
+
+def list_transactions(user_id: int = 1, portfolio_id: int | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         return _fetchall(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE user_id = ? ORDER BY date ASC, id ASC",
-            (user_id,),
+            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE user_id = ? AND portfolio_id = ? ORDER BY date ASC, id ASC",
+            (user_id, pid),
         )
 
 
@@ -507,37 +758,47 @@ def _normalize_tx(payload: dict[str, Any], base: dict[str, Any] | None = None) -
     )
 
 
-def get_transaction(tx_id: int, user_id: int = 1) -> dict[str, Any] | None:
+def get_transaction(
+    tx_id: int,
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> dict[str, Any] | None:
     with get_conn() as conn:
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         return _fetchone(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ?",
-            (tx_id, user_id),
+            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
+            (tx_id, user_id, pid),
         )
 
 
-def create_transaction(payload: dict[str, Any], user_id: int = 1) -> dict[str, Any]:
+def create_transaction(
+    payload: dict[str, Any],
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> dict[str, Any]:
     now_iso = datetime.now(timezone.utc).isoformat()
     fields = _normalize_tx(payload)
     with get_conn() as conn:
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         if is_postgres():
             row = _fetchone(
                 conn,
                 """
-                INSERT INTO transactions (user_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 RETURNING id, date, type, symbol, shares, price, fee, currency, notes, created_at
                 """,
-                (user_id, *fields, now_iso),
+                (user_id, pid, *fields, now_iso),
             )
             assert row is not None
             return row
         cur = conn.execute(
             """
-            INSERT INTO transactions (user_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (user_id, *fields, now_iso),
+            (user_id, pid, *fields, now_iso),
         )
         tx_id = int(cur.lastrowid)
         row = _fetchone(
@@ -549,17 +810,26 @@ def create_transaction(payload: dict[str, Any], user_id: int = 1) -> dict[str, A
         return row
 
 
-def create_transactions_bulk(items: list[dict[str, Any]], replace: bool = False, user_id: int = 1) -> int:
-    """Insert multiple validated transactions for a single user in one DB transaction."""
+def create_transactions_bulk(
+    items: list[dict[str, Any]],
+    replace: bool = False,
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> int:
+    """Insert multiple validated transactions for a single user portfolio in one DB transaction."""
     now_iso = datetime.now(timezone.utc).isoformat()
-    prepared = [(user_id, *_normalize_tx(item), now_iso) for item in items]
     with get_conn() as conn:
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
+        prepared = [(user_id, pid, *_normalize_tx(item), now_iso) for item in items]
         if replace:
-            conn.execute(_q("DELETE FROM transactions WHERE user_id = ?"), (user_id,))
+            conn.execute(
+                _q("DELETE FROM transactions WHERE user_id = ? AND portfolio_id = ?"),
+                (user_id, pid),
+            )
         sql = _q(
             """
-            INSERT INTO transactions (user_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         )
         if is_postgres():
@@ -570,41 +840,62 @@ def create_transactions_bulk(items: list[dict[str, Any]], replace: bool = False,
     return len(prepared)
 
 
-def update_transaction(tx_id: int, payload: dict[str, Any], user_id: int = 1) -> dict[str, Any] | None:
-    existing = get_transaction(tx_id, user_id=user_id)
+def update_transaction(
+    tx_id: int,
+    payload: dict[str, Any],
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> dict[str, Any] | None:
+    existing = get_transaction(tx_id, user_id=user_id, portfolio_id=portfolio_id)
     if not existing:
         return None
     fields = _normalize_tx(payload, base=existing)
     with get_conn() as conn:
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         conn.execute(
             _q(
                 """
                 UPDATE transactions
                 SET date = ?, type = ?, symbol = ?, shares = ?, price = ?, fee = ?, currency = ?, notes = ?
-                WHERE id = ? AND user_id = ?
+                WHERE id = ? AND user_id = ? AND portfolio_id = ?
                 """
             ),
-            (*fields, tx_id, user_id),
+            (*fields, tx_id, user_id, pid),
         )
         return _fetchone(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ?",
-            (tx_id, user_id),
+            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
+            (tx_id, user_id, pid),
         )
 
 
-def delete_transaction(tx_id: int, user_id: int = 1) -> bool:
+def delete_transaction(
+    tx_id: int,
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> bool:
     with get_conn() as conn:
-        cur = conn.execute(_q("DELETE FROM transactions WHERE id = ? AND user_id = ?"), (tx_id, user_id))
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
+        cur = conn.execute(
+            _q("DELETE FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?"),
+            (tx_id, user_id, pid),
+        )
         return cur.rowcount > 0
 
 
-def clear_transactions(user_id: int = 1) -> None:
+def clear_transactions(user_id: int = 1, portfolio_id: int | None = None) -> None:
     with get_conn() as conn:
-        conn.execute(_q("DELETE FROM transactions WHERE user_id = ?"), (user_id,))
+        pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
+        conn.execute(
+            _q("DELETE FROM transactions WHERE user_id = ? AND portfolio_id = ?"),
+            (user_id, pid),
+        )
 
 
-def seed_demo_transactions(user_id: int = 1) -> list[dict[str, Any]]:
+def seed_demo_transactions(
+    user_id: int = 1,
+    portfolio_id: int | None = None,
+) -> list[dict[str, Any]]:
     """Populate a realistic multi-asset sample portfolio relative to today's date."""
     today = date.today()
 
@@ -625,8 +916,8 @@ def seed_demo_transactions(user_id: int = 1) -> list[dict[str, Any]]:
         {"date": days_ago(30), "type": "BUY", "symbol": "AAPL", "shares": 5, "price": 224.0, "fee": 0, "notes": "Recompra adicional"},
         {"date": days_ago(15), "type": "DIVIDEND", "symbol": "AAPL", "shares": 0, "price": 5.0, "fee": 0, "notes": "Dividendo trimestral"},
     ]
-    clear_transactions(user_id=user_id)
-    return [create_transaction(tx, user_id=user_id) for tx in sample]
+    clear_transactions(user_id=user_id, portfolio_id=portfolio_id)
+    return [create_transaction(tx, user_id=user_id, portfolio_id=portfolio_id) for tx in sample]
 
 
 # ---------------------------------------------------------------------------

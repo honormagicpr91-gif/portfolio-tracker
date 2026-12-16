@@ -63,6 +63,7 @@ interface Props {
   symbol: string
   initialName?: string
   position?: Position | null
+  portfolioId?: number | null
   currency: string
   benchmark: string
   onCompareSymbol?: (symbol: string, name: string) => Promise<void>
@@ -197,6 +198,7 @@ export const AssetDetailModal: React.FC<Props> = ({
   symbol,
   initialName,
   position,
+  portfolioId,
   currency,
   benchmark,
   onCompareSymbol,
@@ -241,7 +243,7 @@ export const AssetDetailModal: React.FC<Props> = ({
     setLoading(true)
     setHoveredPoint(null)
     api
-      .getAssetDetail(symbol, timeframe, benchmark)
+      .getAssetDetail(symbol, timeframe, benchmark, portfolioId)
       .then((res) => {
         if (active) setDetail(res)
       })
@@ -251,7 +253,7 @@ export const AssetDetailModal: React.FC<Props> = ({
     return () => {
       active = false
     }
-  }, [symbol, timeframe, benchmark])
+  }, [symbol, timeframe, benchmark, portfolioId])
 
   const benchmarkLabel = benchmark === '^GSPC' ? 'S&P 500' : benchmark
 

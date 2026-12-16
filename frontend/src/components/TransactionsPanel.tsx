@@ -16,6 +16,7 @@ interface ModalProps {
   initial?: Transaction | null
   presetSymbol?: string
   presetPrice?: number
+  portfolioId?: number | null
   onClose: () => void
   onSaved: () => Promise<void>
 }
@@ -24,6 +25,7 @@ export const TransactionModal: React.FC<ModalProps> = ({
   initial,
   presetSymbol,
   presetPrice,
+  portfolioId,
   onClose,
   onSaved,
 }) => {
@@ -96,9 +98,9 @@ export const TransactionModal: React.FC<ModalProps> = ({
     setSaving(true)
     try {
       if (initial) {
-        await api.updateTransaction(initial.id, payload)
+        await api.updateTransaction(initial.id, payload, portfolioId)
       } else {
-        await api.createTransaction(payload)
+        await api.createTransaction(payload, portfolioId)
       }
       await onSaved()
       onClose()

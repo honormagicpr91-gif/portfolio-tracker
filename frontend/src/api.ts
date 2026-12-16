@@ -6,6 +6,7 @@ import type {
   CompanyProfile,
   ImportPreviewResponse,
   PerformanceResponse,
+  PortfolioItem,
   PortfolioResponse,
   SearchResult,
   Settings,
@@ -32,6 +33,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
+function withPid(path: string, portfolioId?: number | null): string {
+  if (!portfolioId) return path
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}portfolio_id=${encodeURIComponent(String(portfolioId))}`
+}
+
 export const api = {
   getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
   login: (username: string, password: string) =>
@@ -50,32 +57,66 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   logout: () => request<{ logged_out: boolean }>('/api/auth/logout', { method: 'POST' }),
-  getPortfolio: () => request<PortfolioResponse>('/api/portfolio'),
-  getPerformance: (timeframe: string, benchmarks: string[]) =>
+  listPortfolios: () => request<PortfolioItem[]>('/api/portfolios'),
+  createPortfolio: (name: string) =>
+    request<PortfolioItem>('/api/portfolios', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  renamePortfolio: (portfolioId: number, name: string) =>
+    request<PortfolioItem>(`/api/portfolios/${portfolioId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name }),
+    }),
+  deletePortfolio: (portfolioId: number) =>
+    request<{ deleted: boolean }>(`/api/portfolios/${portfolioId}`, { method: 'DELETE' }),
+  getPortfolio: (portfolioId?: number | null) =>
+    request<PortfolioResponse>(withPid('/api/portfolio', portfolioId)),
+  getPerformance: (timeframe: string, benchmarks: string[], portfolioId?: number | null) =>
     request<PerformanceResponse>(
-      `/api/performance?timeframe=${encodeURIComponent(timeframe)}&benchmarks=${encodeURIComponent(benchmarks.join(','))}`,
+      withPid(
+        `/api/performance?timeframe=${encodeURIComponent(timeframe)}&benchmarks=${encodeURIComponent(benchmarks.join(','))}`,
+        portfolioId,
+      ),
     ),
-  getAssetDetail: (symbol: string, timeframe: string, benchmark: string) =>
+  getAssetDetail: (
+    symbol: string,
+    timeframe: string,
+    benchmark: string,
+    portfolioId?: number | null,
+  ) =>
     request<AssetDetailResponse>(
-      `/api/asset/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&benchmark=${encodeURIComponent(benchmark)}`,
+      withPid(
+        `/api/asset/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&benchmark=${encodeURIComponent(benchmark)}`,
+        portfolioId,
+      ),
     ),
   getAssetProfile: (symbol: string) =>
     request<CompanyProfile>(`/api/asset/${encodeURIComponent(symbol)}/profile`),
-  getTransactions: () => request<Transaction[]>('/api/transactions'),
-  createTransaction: (data: TransactionInput) =>
-    request<Transaction>('/api/transactions', {
+  getTransactions: (portfolioId?: number | null) =>
+    request<Transaction[]>(withPid('/api/transactions', portfolioId)),
+  createTransaction: (data: TransactionInput, portfolioId?: number | null) =>
+    request<Transaction>(withPid('/api/transactions', portfolioId), {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  updateTransaction: (id: number, data: TransactionInput) =>
-    request<Transaction>(`/api/transactions/${id}`, {
+  updateTransaction: (id: number, data: TransactionInput, portfolioId?: number | null) =>
+    request<Transaction>(withPid(`/api/transactions/${id}`, portfolioId), {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteTransaction: (id: number) =>
-    request<{ deleted: boolean }>(`/api/transactions/${id}`, { method: 'DELETE' }),
-  seedDemo: () => request<{ seeded: number }>('/api/transactions/seed', { method: 'POST' }),
-  clearTransactions: () => request<{ cleared: boolean }>('/api/transactions', { method: 'DELETE' }),
+  deleteTransaction: (id: number, portfolioId?: number | null) =>
+    request<{ deleted: boolean }>(withPid(`/api/transactions/${id}`, portfolioId), {
+      method: 'DELETE',
+    }),
+  seedDemo: (portfolioId?: number | null) =>
+    request<{ seeded: number }>(withPid('/api/transactions/seed', portfolioId), {
+      method: 'POST',
+    }),
+  clearTransactions: (portfolioId?: number | null) =>
+    request<{ cleared: boolean }>(withPid('/api/transactions', portfolioId), {
+      method: 'DELETE',
+    }),
   searchTickers: (q: string) => request<SearchResult[]>(`/api/search?q=${encodeURIComponent(q)}`),
   getBenchmarks: () => request<BenchmarkItem[]>('/api/benchmarks'),
   addBenchmark: (symbol: string, name: string) =>
@@ -101,8 +142,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, filename: 'pasted.csv' }),
     }),
-  commitImport: (rows: TransactionInput[], replace: boolean) =>
-    request<{ imported: number }>('/api/import/commit', {
+  commitImport: (rows: TransactionInput[], replace: boolean, portfolioId?: number | null) =>
+    request<{ imported: number }>(withPid('/api/import/commit', portfolioId), {
       method: 'POST',
       body: JSON.stringify({ rows, replace }),
     }),

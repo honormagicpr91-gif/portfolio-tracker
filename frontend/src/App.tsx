@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BarChart2,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Database,
   FileSpreadsheet,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -31,6 +33,7 @@ import type {
   AuthUser,
   BenchmarkItem,
   PerformanceResponse,
+  PortfolioItem,
   PortfolioResponse,
   SearchResult,
   Settings,
@@ -63,6 +66,15 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null)
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
+
+  const [portfolios, setPortfolios] = useState<PortfolioItem[]>([])
+  const [activePortfolioId, setActivePortfolioId] = useState<number | null>(null)
+  const [portfolioMenuOpen, setPortfolioMenuOpen] = useState(false)
+  const [newPortfolioName, setNewPortfolioName] = useState('')
+  const [creatingPortfolio, setCreatingPortfolio] = useState(false)
+  const [renamingId, setRenamingId] = useState<number | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const portfolioMenuRef = useRef<HTMLDivElement | null>(null)
 
   const [tab, setTab] = useState<Tab>('overview')
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
@@ -119,58 +131,135 @@ export default function App() {
     checkAuth()
   }, [checkAuth])
 
-  const loadCore = useCallback(async () => {
-    if (!currentUser) return
+  const loadPortfolios = useCallback(async (user: AuthUser) => {
     try {
-      const [portRes, txRes, benchRes, setRes] = await Promise.all([
-        api.getPortfolio(),
-        api.getTransactions(),
+      const list = await api.listPortfolios()
+      setPortfolios(list)
+      const storageKey = `pt_active_portfolio_${user.id}`
+      const savedRaw = localStorage.getItem(storageKey)
+      const savedId = savedRaw ? Number(savedRaw) : null
+      setActivePortfolioId((prev) => {
+        if (prev && list.some((p) => p.id === prev)) return prev
+        if (savedId && list.some((p) => p.id === savedId)) return savedId
+        return list[0]?.id ?? null
+      })
+    } catch {
+      // handled gracefully
+    }
+  }, [])
+
+  useEffect(() => {
+    if (currentUser) {
+      loadPortfolios(currentUser)
+    } else {
+      setPortfolios([])
+      setActivePortfolioId(null)
+    }
+  }, [currentUser, loadPortfolios])
+
+  const loadCore = useCallback(async () => {
+    if (!currentUser || !activePortfolioId) return
+    try {
+      const [portRes, txRes, benchRes, setRes, listRes] = await Promise.all([
+        api.getPortfolio(activePortfolioId),
+        api.getTransactions(activePortfolioId),
         api.getBenchmarks(),
         api.getSettings(),
+        api.listPortfolios(),
       ])
       setPortfolio(portRes)
       setTransactions(txRes)
       setBenchmarks(benchRes)
       setSettings(setRes)
+      setPortfolios(listRes)
       setErrorMsg('')
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error conectando con el servidor')
     } finally {
       setLoadingPortfolio(false)
     }
-  }, [currentUser])
+  }, [currentUser, activePortfolioId])
 
   const loadPerformance = useCallback(async () => {
-    if (!currentUser) return
+    if (!currentUser || !activePortfolioId) return
     setLoadingPerf(true)
     try {
-      const perf = await api.getPerformance(timeframe, selectedBenchmarks)
+      const perf = await api.getPerformance(timeframe, selectedBenchmarks, activePortfolioId)
       setPerformance(perf)
     } catch {
       // handled gracefully in chart empty state
     } finally {
       setLoadingPerf(false)
     }
-  }, [currentUser, timeframe, selectedBenchmarks])
+  }, [currentUser, activePortfolioId, timeframe, selectedBenchmarks])
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentUser && activePortfolioId) {
       setLoadingPortfolio(true)
       loadCore()
     }
-  }, [currentUser, loadCore])
+  }, [currentUser, activePortfolioId, loadCore])
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentUser && activePortfolioId) {
       loadPerformance()
     }
-  }, [currentUser, loadPerformance])
+  }, [currentUser, activePortfolioId, loadPerformance])
+
+  const handleSelectPortfolio = (id: number) => {
+    setActivePortfolioId(id)
+    if (currentUser) {
+      localStorage.setItem(`pt_active_portfolio_${currentUser.id}`, String(id))
+    }
+    setPortfolioMenuOpen(false)
+    setSelectedAsset(null)
+    setTab('overview')
+  }
+
+  const handleCreatePortfolio = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = newPortfolioName.trim()
+    if (!clean) return
+    setCreatingPortfolio(true)
+    try {
+      const created = await api.createPortfolio(clean)
+      setPortfolios((prev) => [...prev, created])
+      setNewPortfolioName('')
+      handleSelectPortfolio(created.id)
+    } finally {
+      setCreatingPortfolio(false)
+    }
+  }
+
+  const handleRenamePortfolio = async (id: number) => {
+    const clean = renameText.trim()
+    if (!clean) {
+      setRenamingId(null)
+      return
+    }
+    const updated = await api.renamePortfolio(id, clean)
+    setPortfolios((prev) => prev.map((p) => (p.id === id ? updated : p)))
+    setRenamingId(null)
+  }
+
+  const handleDeletePortfolio = async (id: number) => {
+    if (portfolios.length <= 1) return
+    await api.deletePortfolio(id)
+    const remaining = portfolios.filter((p) => p.id !== id)
+    setPortfolios(remaining)
+    if (activePortfolioId === id && remaining.length > 0) {
+      handleSelectPortfolio(remaining[0].id)
+    }
+  }
 
   const handleLogout = async () => {
     try {
       await api.logout()
     } finally {
       setCurrentUser(null)
+      setPortfolios([])
+      setActivePortfolioId(null)
+      setPortfolioMenuOpen(false)
       setPortfolio(null)
       setPerformance(null)
       setTransactions([])
@@ -218,7 +307,7 @@ export default function App() {
   const handleSeedDemo = async () => {
     setRefreshing(true)
     try {
-      await api.seedDemo()
+      await api.seedDemo(activePortfolioId)
       await Promise.all([loadCore(), loadPerformance()])
     } finally {
       setRefreshing(false)
@@ -226,11 +315,11 @@ export default function App() {
   }
 
   const handleDeleteTx = async (id: number) => {
-    await api.deleteTransaction(id)
+    await api.deleteTransaction(id, activePortfolioId)
     await Promise.all([loadCore(), loadPerformance()])
   }
 
-  // Close global search dropdown on outside click
+  // Close global search & portfolio switcher dropdowns on outside click
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
       const target = e.target as Node
@@ -238,6 +327,10 @@ export default function App() {
       const insideMobile = mobileSearchRef.current?.contains(target)
       if (!insideDesktop && !insideMobile) {
         setSearchOpen(false)
+      }
+      if (portfolioMenuRef.current && !portfolioMenuRef.current.contains(target)) {
+        setPortfolioMenuOpen(false)
+        setRenamingId(null)
       }
     }
     document.addEventListener('mousedown', onDocMouseDown)
@@ -277,7 +370,7 @@ export default function App() {
   const handleClearPortfolio = async () => {
     setClearingPortfolio(true)
     try {
-      await api.clearTransactions()
+      await api.clearTransactions(activePortfolioId)
       setClearModalOpen(false)
       setSelectedAsset(null)
       setTab('overview')
@@ -286,6 +379,11 @@ export default function App() {
       setClearingPortfolio(false)
     }
   }
+
+  const activePortfolio = useMemo(
+    () => portfolios.find((p) => p.id === activePortfolioId) ?? portfolios[0] ?? null,
+    [portfolios, activePortfolioId]
+  )
 
   const currency = portfolio?.display_currency ?? settings.display_currency ?? 'USD'
   const summary = portfolio?.summary ?? null
@@ -369,18 +467,145 @@ export default function App() {
       {/* Robinhood Minimalist Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-[#1e2125] bg-black/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-[1260px] items-center justify-between gap-2 px-4 sm:h-16 sm:gap-4 sm:px-6">
-          {/* Left: Brand mark + Desktop inline search */}
+          {/* Left: Brand mark + Portfolio Switcher + Desktop inline search */}
           <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-5">
-            <button
-              type="button"
-              onClick={() => setTab('overview')}
-              className="flex min-w-0 shrink-0 items-center gap-2 text-left transition hover:opacity-85"
-            >
-              <RobinhoodFeatherIcon color={accentColor} />
-              <span className="max-w-[135px] truncate text-[15px] font-bold tracking-tight text-white sm:max-w-[170px] sm:text-[16px]">
-                {currentUser?.display_name || 'Portafolio'}
-              </span>
-            </button>
+            <div ref={portfolioMenuRef} className="relative min-w-0 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPortfolioMenuOpen((v) => !v)}
+                className="flex min-w-0 items-center gap-1.5 rounded-md py-1 pr-1.5 text-left transition hover:bg-[#121417]"
+                title="Cambiar o crear portafolio"
+              >
+                <RobinhoodFeatherIcon color={accentColor} />
+                <span className="max-w-[130px] truncate text-[15px] font-bold tracking-tight text-white sm:max-w-[175px] sm:text-[16px]">
+                  {activePortfolio?.name || currentUser?.display_name || 'Portafolio'}
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-[#8c939a] transition-transform ${
+                    portfolioMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {portfolioMenuOpen && (
+                <div className="absolute left-0 top-11 z-50 w-72 rounded-md border border-[#3a3f47] bg-[#121417] p-2 shadow-2xl">
+                  <div className="flex items-center justify-between px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                    <span>Mis Portafolios</span>
+                    <span className="font-normal normal-case text-[#6c737a]">
+                      @{currentUser?.username}
+                    </span>
+                  </div>
+
+                  <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                    {portfolios.map((p) => {
+                      const isActive = p.id === activePortfolio?.id
+                      const isEditing = renamingId === p.id
+                      return (
+                        <div
+                          key={p.id}
+                          className={`flex items-center justify-between gap-1.5 rounded px-2.5 py-2 transition ${
+                            isActive ? 'bg-[#00C805]/10' : 'hover:bg-[#1a1d21]'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault()
+                                handleRenamePortfolio(p.id)
+                              }}
+                              className="flex flex-1 items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                value={renameText}
+                                onChange={(e) => setRenameText(e.target.value)}
+                                autoFocus
+                                className="min-w-0 flex-1 rounded border border-[#00C805] bg-black px-2 py-1 text-xs text-white focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                className="rounded bg-[#00C805] px-2 py-1 text-[10px] font-bold text-black"
+                              >
+                                OK
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectPortfolio(p.id)}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              >
+                                <span
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
+                                    isActive ? 'text-[#00C805]' : 'text-transparent'
+                                  }`}
+                                >
+                                  <Check className="h-3.5 w-3.5 stroke-[2.8]" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-bold text-white">
+                                    {p.name}
+                                  </div>
+                                  <div className="text-[10px] text-[#8c939a] tabular-nums">
+                                    {p.transaction_count}{' '}
+                                    {p.transaction_count === 1 ? 'operación' : 'operaciones'}
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRenamingId(p.id)
+                                    setRenameText(p.name)
+                                  }}
+                                  className="rounded p-1 text-[#6c737a] hover:bg-[#26292e] hover:text-white"
+                                  title="Renombrar portafolio"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                {portfolios.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeletePortfolio(p.id)}
+                                    className="rounded p-1 text-[#6c737a] hover:bg-[#FF5000]/15 hover:text-[#FF5000]"
+                                    title="Eliminar portafolio"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {/* Create new portfolio inline */}
+                  <form
+                    onSubmit={handleCreatePortfolio}
+                    className="mt-2 flex items-center gap-1.5 border-t border-[#26292e] pt-2"
+                  >
+                    <input
+                      type="text"
+                      value={newPortfolioName}
+                      onChange={(e) => setNewPortfolioName(e.target.value)}
+                      placeholder="+ Nuevo portafolio (ej. Trading)"
+                      className="min-w-0 flex-1 rounded border border-[#26292e] bg-black px-2.5 py-1.5 text-xs text-white placeholder-[#6c737a] focus:border-[#00C805] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={creatingPortfolio || !newPortfolioName.trim()}
+                      className="shrink-0 rounded bg-[#00C805] px-2.5 py-1.5 text-xs font-bold text-black transition hover:opacity-90 disabled:opacity-40"
+                    >
+                      Crear
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
 
             <div ref={searchBoxRef} className="relative hidden max-w-md flex-1 md:block">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6c737a]" />
@@ -989,6 +1214,7 @@ export default function App() {
           initial={editingTx}
           presetSymbol={presetBuy?.symbol}
           presetPrice={presetBuy?.price}
+          portfolioId={activePortfolioId}
           onClose={() => {
             setTxModalOpen(false)
             setEditingTx(null)
@@ -1003,6 +1229,7 @@ export default function App() {
       {importModalOpen && (
         <ImportModal
           hasExistingTransactions={transactions.length > 0}
+          portfolioId={activePortfolioId}
           onClose={() => setImportModalOpen(false)}
           onImported={async () => {
             await Promise.all([loadCore(), loadPerformance()])
@@ -1014,6 +1241,7 @@ export default function App() {
         <SettingsModal
           settings={settings}
           hasTransactions={transactions.length > 0}
+          portfolioId={activePortfolioId}
           onClose={() => setSettingsOpen(false)}
           onUpdated={async () => {
             await Promise.all([loadCore(), loadPerformance()])
@@ -1059,6 +1287,7 @@ export default function App() {
           symbol={selectedAsset.symbol}
           initialName={selectedAsset.name}
           position={selectedPositionObj}
+          portfolioId={activePortfolioId}
           currency={currency}
           benchmark={selectedBenchmarks[0] ?? '^GSPC'}
           onCompareSymbol={handleAddCustomBenchmark}

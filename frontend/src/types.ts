@@ -170,6 +170,13 @@ export interface Settings {
   finnhub_api_key: string
 }
 
+export interface PortfolioItem {
+  id: number
+  name: string
+  created_at: string
+  transaction_count: number
+}
+
 export interface AuthUser {
   id: number
   username: string

@@ -6,12 +6,14 @@ import { formatCurrency, formatShares } from '../utils/format'
 
 interface Props {
   hasExistingTransactions: boolean
+  portfolioId?: number | null
   onClose: () => void
   onImported: () => Promise<void>
 }
 
 export const ImportModal: React.FC<Props> = ({
   hasExistingTransactions,
+  portfolioId,
   onClose,
   onImported,
 }) => {
@@ -61,7 +63,7 @@ export const ImportModal: React.FC<Props> = ({
     setCommitting(true)
     setError('')
     try {
-      await api.commitImport(preview.rows, replace)
+      await api.commitImport(preview.rows, replace, portfolioId)
       await onImported()
       onClose()
     } catch (err) {
