@@ -6,6 +6,7 @@ import type {
   BenchmarkItem,
   CompanyProfile,
   ImportPreviewResponse,
+  MarketPulseResponse,
   PerformanceResponse,
   PortfolioItem,
   PortfolioResponse,
@@ -135,6 +136,7 @@ export const api = {
       method: 'DELETE',
     }),
   searchTickers: (q: string) => request<SearchResult[]>(`/api/search?q=${encodeURIComponent(q)}`),
+  getMarketPulse: () => request<MarketPulseResponse>('/api/market-pulse'),
   getBenchmarks: () => request<BenchmarkItem[]>('/api/benchmarks'),
   addBenchmark: (symbol: string, name: string) =>
     request<BenchmarkItem>('/api/benchmarks', {

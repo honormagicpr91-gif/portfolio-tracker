@@ -466,3 +466,35 @@ def test_analytics_calendar_dividends_and_price_alerts(monkeypatch: pytest.Monke
     del_res = client.delete(f"/api/alerts/{a2_data['id']}")
     assert del_res.status_code == 200
     assert len(client.get("/api/alerts").json()) == 1
+
+
+def test_market_pulse_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_quotes = {
+        "SPY": {"price": 605.0, "previous_close": 600.0, "market_state": "REGULAR"},
+        "QQQ": {"price": 525.0, "previous_close": 520.0, "market_state": "REGULAR"},
+        "^DJI": {"price": 44100.0, "previous_close": 44000.0, "market_state": "REGULAR"},
+        "^VIX": {"price": 14.2, "previous_close": 15.5, "market_state": "REGULAR"},
+        "BTC-USD": {"price": 102000.0, "previous_close": 100000.0, "market_state": "REGULAR"},
+    }
+    fake_hist = {
+        sym: [{"ts": "2026-12-16 09:30", "close": q["previous_close"]}, {"ts": "2026-12-16 10:00", "close": q["price"]}]
+        for sym, q in fake_quotes.items()
+    }
+    monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {s: fake_quotes.get(s, {}) for s in symbols})
+    monkeypatch.setattr(main.market_data, "get_histories", lambda symbols, timeframe="1D", start_date=None: {s: fake_hist.get(s, []) for s in symbols})
+
+    client = TestClient(main.app)
+    client.post(
+        "/api/auth/register",
+        json={"username": "pulse_user", "display_name": "Pulse", "password": "password123"},
+    )
+    res = client.get("/api/market-pulse")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["market_state"] == "REGULAR"
+    assert body["market_label"] == "Mercado abierto"
+    labels = [i["label"] for i in body["items"]]
+    assert labels == ["SPY", "QQQ", "DOW", "VIX", "BTC"]
+    vix_item = next(i for i in body["items"] if i["label"] == "VIX")
+    assert vix_item["vix_regime"] == "Calma"
+    assert len(vix_item["sparkline"]) >= 2

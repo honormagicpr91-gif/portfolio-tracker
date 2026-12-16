@@ -261,6 +261,26 @@ export interface PriceAlertInput {
   note?: string
 }
 
+export interface MarketPulseItem {
+  symbol: string
+  label: string
+  subtitle: string
+  price: number | null
+  previous_close: number | null
+  change: number
+  change_pct: number
+  is_vix: boolean
+  vix_regime: string
+  sparkline: number[]
+}
+
+export interface MarketPulseResponse {
+  market_state: string
+  market_label: string
+  updated_at: string
+  items: MarketPulseItem[]
+}
+
 export interface PortfolioItem {
   id: number
   name: string

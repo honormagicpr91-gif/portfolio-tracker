@@ -24,7 +24,7 @@ _DIVIDENDS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _PROXY_CACHE: dict[str, str | None] = {}
 _FX_CACHE: dict[str, tuple[float, float]] = {}
 
-QUOTE_TTL_SEC = 45.0
+QUOTE_TTL_SEC = 15.0
 DAILY_HISTORY_TTL_SEC = 900.0
 META_TTL_SEC = 3600.0 * 24
 SPLITS_TTL_SEC = 3600.0 * 12
@@ -163,8 +163,20 @@ KNOWN_PROFILES: dict[str, tuple[str, str, str, str, str]] = {
     "SMH": ("VanEck Semiconductor ETF", "United States", "ETF", "vaneck.com", "ETF"),
     "ITB": ("iShares U.S. Home Construction ETF", "United States", "ETF", "ishares.com", "ETF"),
     "IVV": ("iShares Core S&P 500 ETF", "United States", "ETF", "ishares.com", "ETF"),
+    "DIA": ("SPDR Dow Jones Industrial Average ETF", "United States", "ETF", "ssga.com", "ETF"),
+    "IWM": ("iShares Russell 2000 ETF", "United States", "ETF", "ishares.com", "ETF"),
+    "GLD": ("SPDR Gold Shares", "United States", "ETF", "spdrgoldshares.com", "ETF"),
     "SOXX": ("iShares Semiconductor ETF", "United States", "ETF", "ishares.com", "ETF"),
     "ARKK": ("ARK Innovation ETF", "United States", "ETF", "ark-invest.com", "ETF"),
+    # Benchmarks, Volatility & Crypto
+    "^GSPC": ("S&P 500", "United States", "Index", "", "INDEX"),
+    "^SP500TR": ("S&P 500 Total Return", "United States", "Index", "", "INDEX"),
+    "^DJI": ("Dow Jones Industrial Average", "United States", "Index", "", "INDEX"),
+    "^IXIC": ("NASDAQ Composite", "United States", "Index", "", "INDEX"),
+    "^RUT": ("Russell 2000", "United States", "Index", "", "INDEX"),
+    "^VIX": ("CBOE Volatility Index (VIX)", "United States", "Volatility", "", "INDEX"),
+    "^MXX": ("IPC México", "Mexico", "Index", "", "INDEX"),
+    "BTC-USD": ("Bitcoin USD", "Global", "Crypto", "bitcoin.org", "CRYPTOCURRENCY"),
 }
 
 _SUFFIX_TO_COUNTRY: dict[str, str] = {
@@ -382,13 +394,14 @@ def _fetch_single_quote_v8(sym: str, finnhub_api_key: str = "") -> dict[str, Any
         return None
 
     meta = _build_metadata(sym, v8_meta=v8_meta)
+    market_state = _detect_trading_session(v8_meta) if v8_meta else meta["market_state"]
     return {
         "price": price,
         "previous_close": prev_close if (prev_close and prev_close > 0) else price,
         "name": meta["name"],
         "sector": meta["sector"],
         "currency": meta["currency"],
-        "market_state": meta["market_state"],
+        "market_state": market_state,
         "country": meta["country"],
         "website_domain": meta["website_domain"],
         "quote_type": meta["quote_type"],
@@ -1041,6 +1054,106 @@ def get_to_usd_rates(currencies: list[str]) -> dict[str, float]:
             except Exception:
                 rates[c] = 1.0
     return rates
+
+
+def _detect_trading_session(v8_meta: dict[str, Any]) -> str:
+    """Determine live trading session (REGULAR, PRE, POST, CLOSED) from Yahoo v8 currentTradingPeriod."""
+    ctp = v8_meta.get("currentTradingPeriod")
+    if isinstance(ctp, dict):
+        now_ep = time.time()
+        reg = ctp.get("regular") or {}
+        pre = ctp.get("pre") or {}
+        post = ctp.get("post") or {}
+        if reg.get("start") and reg.get("end") and float(reg["start"]) <= now_ep < float(reg["end"]):
+            return "REGULAR"
+        if pre.get("start") and pre.get("end") and float(pre["start"]) <= now_ep < float(pre["end"]):
+            return "PRE"
+        if post.get("start") and post.get("end") and float(post["start"]) <= now_ep < float(post["end"]):
+            return "POST"
+        if reg.get("start") and reg.get("end"):
+            return "CLOSED"
+    return "REGULAR"
+
+
+MARKET_PULSE_SPECS: list[dict[str, Any]] = [
+    {"symbol": "SPY", "label": "SPY", "subtitle": "S&P 500", "is_vix": False},
+    {"symbol": "QQQ", "label": "QQQ", "subtitle": "Nasdaq-100", "is_vix": False},
+    {"symbol": "^DJI", "label": "DOW", "subtitle": "Dow Jones", "is_vix": False},
+    {"symbol": "^VIX", "label": "VIX", "subtitle": "Volatilidad", "is_vix": True},
+    {"symbol": "BTC-USD", "label": "BTC", "subtitle": "Bitcoin 24/7", "is_vix": False},
+]
+
+
+def _classify_vix(level: float | None) -> str:
+    if level is None or level <= 0:
+        return ""
+    if level < 15.0:
+        return "Calma"
+    if level < 20.0:
+        return "Normal"
+    if level < 28.0:
+        return "Tensión"
+    return "Miedo"
+
+
+def get_market_pulse(finnhub_api_key: str = "") -> dict[str, Any]:
+    """Fetch live quotes + compact 1D intraday sparklines for SPY, QQQ, DOW, VIX, and BTC."""
+    symbols = [item["symbol"] for item in MARKET_PULSE_SPECS]
+    quotes = get_quotes(symbols, finnhub_api_key=finnhub_api_key)
+    histories_1d = get_histories(symbols, timeframe="1D")
+
+    items: list[dict[str, Any]] = []
+    spy_state = "CLOSED"
+    for spec in MARKET_PULSE_SPECS:
+        sym = spec["symbol"]
+        q = quotes.get(sym, {})
+        price = _clean_float(q.get("price"))
+        prev = _clean_float(q.get("previous_close"))
+        if sym == "SPY" and q.get("market_state"):
+            spy_state = str(q["market_state"])
+
+        change = (price - prev) if (price is not None and prev is not None and prev > 0) else 0.0
+        change_pct = ((change / prev) * 100.0) if (prev is not None and prev > 0) else 0.0
+
+        raw_pts = histories_1d.get(sym) or []
+        closes = [float(p["close"]) for p in raw_pts if p.get("close") is not None]
+        if len(closes) > 20:
+            step = max(1, len(closes) // 20)
+            spark = [round(closes[i], 4) for i in range(0, len(closes), step)]
+            if spark[-1] != round(closes[-1], 4):
+                spark.append(round(closes[-1], 4))
+        else:
+            spark = [round(c, 4) for c in closes]
+        if price is not None and (not spark or abs(spark[-1] - price) > 1e-6):
+            spark.append(round(price, 4))
+
+        items.append(
+            {
+                "symbol": sym,
+                "label": spec["label"],
+                "subtitle": spec["subtitle"],
+                "price": round(price, 2) if price is not None else None,
+                "previous_close": round(prev, 2) if prev is not None else None,
+                "change": round(change, 2),
+                "change_pct": round(change_pct, 2),
+                "is_vix": bool(spec["is_vix"]),
+                "vix_regime": _classify_vix(price) if spec["is_vix"] else "",
+                "sparkline": spark,
+            }
+        )
+
+    session_labels = {
+        "REGULAR": "Mercado abierto",
+        "PRE": "Pre-mercado",
+        "POST": "Post-mercado",
+        "CLOSED": "Mercado cerrado",
+    }
+    return {
+        "market_state": spy_state,
+        "market_label": session_labels.get(spy_state, "Mercado"),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "items": items,
+    }
 
 
 def search_tickers(query: str) -> list[dict[str, str]]:

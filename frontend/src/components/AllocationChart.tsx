@@ -198,6 +198,26 @@ export const AllocationChart: React.FC<Props> = ({
     width: 960,
     height: 380,
   })
+  const prevValBySymRef = useRef<Record<string, number>>({})
+  const [tileFlashes, setTileFlashes] = useState<Record<string, 'up' | 'down'>>({})
+
+  useEffect(() => {
+    const changed: Record<string, 'up' | 'down'> = {}
+    for (const p of positions) {
+      const prev = prevValBySymRef.current[p.symbol]
+      if (prev !== undefined && Math.abs(p.current_price - prev) > 1e-6) {
+        changed[p.symbol] = p.current_price > prev ? 'up' : 'down'
+      }
+      prevValBySymRef.current[p.symbol] = p.current_price
+    }
+    if (Object.keys(changed).length > 0) {
+      setTileFlashes((curr) => ({ ...curr, ...changed }))
+      const timer = setTimeout(() => {
+        setTileFlashes({})
+      }, 1200)
+      return () => clearTimeout(timer)
+    }
+  }, [positions])
 
   const items = useMemo<HeatmapItem[]>(() => {
     const raw: HeatmapItem[] = [
@@ -389,6 +409,9 @@ export const AllocationChart: React.FC<Props> = ({
               {items.map((item) => {
                 const activePct = metric === 'day' ? item.dayPct : item.totalPct
                 const theme = getTileTheme(activePct, metric, item.isCash)
+                const flashDir = tileFlashes[item.id]
+                const flashCls =
+                  flashDir === 'up' ? 'pt-flash-up' : flashDir === 'down' ? 'pt-flash-down' : ''
                 return (
                   <button
                     key={item.id}
@@ -401,7 +424,7 @@ export const AllocationChart: React.FC<Props> = ({
                     }}
                     className={`flex flex-col items-center justify-center rounded-md border px-1.5 py-2.5 text-center transition active:scale-[0.98] ${
                       item.isCash ? 'cursor-default' : 'cursor-pointer hover:brightness-110'
-                    }`}
+                    } ${flashCls}`}
                   >
                     <CompanyLogo symbol={item.name} domain={item.domain} size={24} className="mb-1" />
                     <span className="max-w-full truncate text-xs font-bold leading-tight text-white">
@@ -441,6 +464,9 @@ export const AllocationChart: React.FC<Props> = ({
                 const showPct = w >= 48 && h >= 54
                 const showWeight = w >= 88 && h >= 86
                 const logoSize = isXL ? 30 : isMedium ? 22 : 16
+                const flashDir = tileFlashes[item.id]
+                const flashCls =
+                  flashDir === 'up' ? 'pt-flash-up' : flashDir === 'down' ? 'pt-flash-down' : ''
 
                 return (
                   <div
@@ -466,7 +492,7 @@ export const AllocationChart: React.FC<Props> = ({
                       }}
                       className={`flex h-full w-full flex-col items-center justify-center overflow-hidden rounded-[4px] border px-0.5 text-center transition duration-150 ${
                         item.isCash ? 'cursor-default' : 'cursor-pointer'
-                      } ${isHovered ? 'brightness-125' : 'hover:brightness-110'}`}
+                      } ${isHovered ? 'brightness-125' : 'hover:brightness-110'} ${flashCls}`}
                     >
                       {showLogo && (
                         <CompanyLogo

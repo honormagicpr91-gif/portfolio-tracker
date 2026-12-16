@@ -863,6 +863,12 @@ def search_tickers(
     return market_data.search_tickers(q)
 
 
+@app.get("/api/market-pulse")
+def get_market_pulse(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    settings = db.get_settings(user_id=user["id"])
+    return market_data.get_market_pulse(finnhub_api_key=settings.get("finnhub_api_key", ""))
+
+
 @app.get("/api/benchmarks")
 def get_benchmarks(user: dict[str, Any] = Depends(require_user)) -> list[dict[str, str]]:
     return db.list_benchmarks(user_id=user["id"])

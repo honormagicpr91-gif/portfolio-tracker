@@ -27,6 +27,7 @@ import { AnalyticsPanel } from './components/AnalyticsPanel'
 import { AssetDetailModal } from './components/AssetDetailModal'
 import { AuthScreen } from './components/AuthScreen'
 import { ImportModal } from './components/ImportModal'
+import { MarketPulseBar } from './components/MarketPulseBar'
 import { PerformanceChart } from './components/PerformanceChart'
 import { PositionsTable } from './components/PositionsTable'
 import { SettingsModal } from './components/SettingsModal'
@@ -37,6 +38,7 @@ import type {
   AuthStatusResponse,
   AuthUser,
   BenchmarkItem,
+  MarketPulseResponse,
   PerformanceResponse,
   PortfolioItem,
   PortfolioResponse,
@@ -85,6 +87,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview')
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
   const [performance, setPerformance] = useState<PerformanceResponse | null>(null)
+  const [marketPulse, setMarketPulse] = useState<MarketPulseResponse | null>(null)
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null)
   const [loadingAnalytics, setLoadingAnalytics] = useState(false)
   const [alerts, setAlerts] = useState<PriceAlert[]>([])
@@ -202,6 +205,16 @@ export default function App() {
     }
   }, [currentUser, activePortfolioId])
 
+  const loadMarketPulse = useCallback(async () => {
+    if (!currentUser) return
+    try {
+      const pulse = await api.getMarketPulse()
+      setMarketPulse(pulse)
+    } catch {
+      // handled gracefully
+    }
+  }, [currentUser])
+
   const loadCore = useCallback(async () => {
     if (!currentUser || !activePortfolioId) return
     try {
@@ -219,12 +232,13 @@ export default function App() {
       setPortfolios(listRes)
       setErrorMsg('')
       loadAlerts()
+      loadMarketPulse()
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error conectando con el servidor')
     } finally {
       setLoadingPortfolio(false)
     }
-  }, [currentUser, activePortfolioId, loadAlerts])
+  }, [currentUser, activePortfolioId, loadAlerts, loadMarketPulse])
 
   const perfReqIdRef = useRef(0)
 
@@ -341,16 +355,28 @@ export default function App() {
     }
   }, [loadCore, loadPerformance])
 
-  // Auto-refresh quotes
+  // Auto-refresh quotes + live 15s Market Pulse ticker
   useEffect(() => {
     if (!currentUser) return
     const sec = Number(settings.refresh_interval_sec || 0)
     if (!Number.isFinite(sec) || sec <= 0) return
     const interval = setInterval(() => {
-      loadCore()
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadCore()
+      }
     }, sec * 1000)
     return () => clearInterval(interval)
   }, [currentUser, settings.refresh_interval_sec, loadCore])
+
+  useEffect(() => {
+    if (!currentUser) return
+    const pulseTimer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadMarketPulse()
+      }
+    }, 15000)
+    return () => clearInterval(pulseTimer)
+  }, [currentUser, loadMarketPulse])
 
   const handleToggleBenchmark = (sym: string) => {
     setSelectedBenchmarks((prev) => {
@@ -1131,20 +1157,29 @@ export default function App() {
           <>
             {tab === 'overview' && (
               <div className="min-w-0 space-y-8">
-                {/* Full-Width Hero Robinhood Chart vs S&P 500 */}
-                <PerformanceChart
-                  summary={summary}
-                  performance={performance}
-                  loading={loadingPerf}
-                  timeframe={timeframe}
-                  onTimeframeChange={setTimeframe}
-                  selectedBenchmarks={selectedBenchmarks}
-                  onToggleBenchmark={handleToggleBenchmark}
-                  availableBenchmarks={benchmarks}
-                  onAddCustomBenchmark={handleAddCustomBenchmark}
-                  currency={currency}
-                  accentColor={accentColor}
-                />
+                {/* Live Minimalist Market Pulse Bar (SPY, QQQ, DOW, VIX, BTC vs Portfolio) */}
+                <div>
+                  <MarketPulseBar
+                    pulse={marketPulse}
+                    summary={summary}
+                    onSelectSymbol={handleSelectSymbol}
+                  />
+
+                  {/* Full-Width Hero Robinhood Chart vs S&P 500 */}
+                  <PerformanceChart
+                    summary={summary}
+                    performance={performance}
+                    loading={loadingPerf}
+                    timeframe={timeframe}
+                    onTimeframeChange={setTimeframe}
+                    selectedBenchmarks={selectedBenchmarks}
+                    onToggleBenchmark={handleToggleBenchmark}
+                    availableBenchmarks={benchmarks}
+                    onAddCustomBenchmark={handleAddCustomBenchmark}
+                    currency={currency}
+                    accentColor={accentColor}
+                  />
+                </div>
 
                 {/* Classic Robinhood Expandable Buying Power & Account Summary Row */}
                 <section className="border-b border-[#26292e] pb-5">
