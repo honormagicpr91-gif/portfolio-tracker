@@ -116,7 +116,7 @@ export default function App() {
   const [searchingMarket, setSearchingMarket] = useState(false)
   const searchBoxRef = useRef<HTMLDivElement | null>(null)
   const mobileSearchRef = useRef<HTMLDivElement | null>(null)
-  const [buyingPowerExpanded, setBuyingPowerExpanded] = useState(false)
+  const [buyingPowerExpanded, setBuyingPowerExpanded] = useState(true)
 
   const [txModalOpen, setTxModalOpen] = useState(false)
   const [presetBuy, setPresetBuy] = useState<{ symbol: string; price?: number } | null>(null)
@@ -1189,7 +1189,7 @@ export default function App() {
                     className="flex w-full items-center justify-between py-1 text-left transition hover:opacity-85"
                   >
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-                      <span className="text-[15px] font-bold text-white">Poder de compra</span>
+                      <span className="text-[15px] font-bold text-white">Resumen y Poder de compra</span>
                       {summary && (
                         <span className="hidden text-xs text-[#8c939a] tabular-nums sm:inline">
                           Plusvalía abierta:{' '}

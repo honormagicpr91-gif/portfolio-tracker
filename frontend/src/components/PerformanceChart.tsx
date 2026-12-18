@@ -265,7 +265,7 @@ export const PerformanceChart: React.FC<Props> = ({
       {/* Hero Portfolio Balance Header — Pure Robinhood */}
       <div className="select-none">
         <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[#8c939a]">
-          <span>Inversión total</span>
+          <span>Valor actual de la cartera</span>
           {showMxnMirror && (
             <span className="rounded bg-[#121417] px-1.5 py-0.5 text-[10px] font-medium text-[#8c939a] tabular-nums">
               TC ${usdToMxn.toFixed(2)} MXN
