@@ -522,6 +522,14 @@ def test_mxn_funding_historical_fx_tracker() -> None:
     assert summary["mxn_funding_pnl"] == pytest.approx(700.0, abs=0.01)
     assert summary["mxn_funding_pnl_pct"] == pytest.approx(41.18, abs=0.05)
 
+    # With deposits + auto dividends, 90% net (after 10% W-8BEN) enters cash_balance
+    divs = {"VOO": [{"date": "2024-12-20", "amount": 10.0, "currency": "USD"}]}
+    res_div = portfolio_engine.compute_portfolio_state(
+        txs, quotes, fx_rate=1.0, usd_to_mxn=20.0, dividends_by_symbol=divs
+    )
+    assert res_div["summary"]["cash_balance"] == pytest.approx(9.0, abs=0.01)
+    assert res_div["summary"]["total_value"] == pytest.approx(129.0, abs=0.01)
+
 
 def test_import_clean_funding_excel_replace_cash_and_export(monkeypatch: pytest.MonkeyPatch) -> None:
     import io

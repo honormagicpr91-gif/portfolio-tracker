@@ -390,6 +390,9 @@ def compute_portfolio_state(
         elif tx_type == "DIVIDEND":
             if tx.get("auto_dividend"):
                 auto_dividends_count += 1
+                # With W-8BEN (10% US withholding), ~90% of gross dividends actually enter broker cash
+                if has_deposits:
+                    cash_balance += price_usd * 0.90
             else:
                 cash_balance += price_usd
             total_dividends += price_usd
