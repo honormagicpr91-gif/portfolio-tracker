@@ -971,24 +971,28 @@ def get_fx_rate(target_currency: str) -> float:
         if cached and now - cached[0] < FX_TTL_SEC:
             return cached[1]
 
-    rate = 1.0
-    try:
-        resp = _HTTP_CLIENT.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/USD{cur}=X",
-            params={"range": "1d", "interval": "1d"},
-            timeout=4.0,
-        )
-        if resp.status_code == 200:
-            res = (resp.json().get("chart", {}).get("result") or [None])[0]
-            price = _clean_float(((res or {}).get("meta") or {}).get("regularMarketPrice"))
-            if price and price > 0:
-                rate = price
-    except Exception:
-        rate = 1.0
+    rate: float | None = None
+    for fx_sym in (f"USD{cur}=X", f"{cur}=X"):
+        try:
+            resp = _HTTP_CLIENT.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{fx_sym}",
+                params={"range": "1d", "interval": "1d"},
+                timeout=4.0,
+            )
+            if resp.status_code == 200:
+                res = (resp.json().get("chart", {}).get("result") or [None])[0]
+                price = _clean_float(((res or {}).get("meta") or {}).get("regularMarketPrice"))
+                if price and price > 0:
+                    rate = price
+                    break
+        except Exception:
+            pass
 
-    with _CACHE_LOCK:
-        _FX_CACHE[cur] = (now, rate)
-    return rate
+    if rate is not None and rate > 0:
+        with _CACHE_LOCK:
+            _FX_CACHE[cur] = (now, rate)
+        return rate
+    return 1.0
 
 
 def get_to_usd_rate(from_currency: str) -> float:
