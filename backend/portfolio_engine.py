@@ -343,6 +343,7 @@ def compute_portfolio_state(
     auto_divs = synthesize_dividend_transactions(adjusted_txs, dividends_by_symbol)
     ordered = sorted([*adjusted_txs, *auto_divs], key=lambda t: (t["date"], t.get("id", 0)))
     states: dict[str, PositionState] = {}
+    has_deposits = any(t["type"] == "DEPOSIT" for t in ordered)
     cash_balance = 0.0
     total_deposited = 0.0
     total_withdrawn = 0.0
@@ -381,7 +382,9 @@ def compute_portfolio_state(
             else:
                 usd_amt = price_usd
                 mxn_amt = (usd_amt * hist_fx_num) if hist_fx_num else (usd_amt * usd_to_mxn)
-            cash_balance = max(0.0, cash_balance - usd_amt)
+            cash_balance -= usd_amt
+            if not has_deposits:
+                cash_balance = max(0.0, cash_balance)
             total_withdrawn += usd_amt
             total_withdrawn_mxn += mxn_amt
         elif tx_type == "DIVIDEND":
@@ -402,7 +405,9 @@ def compute_portfolio_state(
             st.total_bought_cost += total_cost
             if st.first_buy_date is None:
                 st.first_buy_date = tx["date"]
-            cash_balance = max(0.0, cash_balance - total_cost)
+            cash_balance -= total_cost
+            if not has_deposits:
+                cash_balance = max(0.0, cash_balance)
         elif tx_type == "SELL":
             st = states.setdefault(sym, PositionState(symbol=sym))
             sell_shares = min(shares, st.shares) if st.shares > 0 else 0.0
@@ -488,6 +493,7 @@ def compute_portfolio_state(
         else:
             closed_positions.append(entry)
 
+    cash_balance = max(0.0, cash_balance)
     total_portfolio_value = holdings_value + cash_balance
     for pos in positions:
         raw_val = pos["market_value"] / fx_rate if fx_rate else pos["market_value"]
