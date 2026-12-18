@@ -21,7 +21,7 @@ export const ImportModal: React.FC<Props> = ({
   const [pastedText, setPastedText] = useState('')
   const [fileName, setFileName] = useState('')
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null)
-  const [replace, setReplace] = useState(false)
+  const [replaceMode, setReplaceMode] = useState<'append' | 'replace_all' | 'replace_cash'>('append')
   const [loading, setLoading] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [error, setError] = useState('')
@@ -35,6 +35,9 @@ export const ImportModal: React.FC<Props> = ({
     try {
       const res = await api.previewImportFile(file)
       setPreview(res)
+      if (res.cash_only && hasExistingTransactions) {
+        setReplaceMode('replace_cash')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo leer el archivo')
       setPreview(null)
@@ -50,6 +53,9 @@ export const ImportModal: React.FC<Props> = ({
     try {
       const res = await api.previewImportText(pastedText)
       setPreview(res)
+      if (res.cash_only && hasExistingTransactions) {
+        setReplaceMode('replace_cash')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo analizar el texto CSV')
       setPreview(null)
@@ -63,7 +69,12 @@ export const ImportModal: React.FC<Props> = ({
     setCommitting(true)
     setError('')
     try {
-      await api.commitImport(preview.rows, replace, portfolioId)
+      await api.commitImport(
+        preview.rows,
+        replaceMode === 'replace_all',
+        portfolioId,
+        replaceMode,
+      )
       await onImported()
       onClose()
     } catch (err) {
@@ -204,10 +215,16 @@ export const ImportModal: React.FC<Props> = ({
                       <tr>
                         <th className="px-3 py-2">Fecha</th>
                         <th className="px-3 py-2">Tipo</th>
-                        <th className="px-3 py-2">Ticker</th>
-                        <th className="px-3 py-2 text-right">Cantidad</th>
-                        <th className="px-3 py-2 text-right">Precio</th>
-                        <th className="px-3 py-2 text-right">Comisión</th>
+                        <th className="px-3 py-2">{preview.cash_only ? 'Efectivo' : 'Ticker'}</th>
+                        <th className="px-3 py-2 text-right">
+                          {preview.cash_only ? 'TC (MXN/USD)' : 'Cantidad'}
+                        </th>
+                        <th className="px-3 py-2 text-right">
+                          {preview.cash_only ? 'Monto (USD)' : 'Precio'}
+                        </th>
+                        <th className="px-3 py-2 text-right">
+                          {preview.cash_only ? 'Total MXN' : 'Comisión'}
+                        </th>
                         <th className="px-3 py-2">Notas</th>
                       </tr>
                     </thead>
@@ -218,13 +235,23 @@ export const ImportModal: React.FC<Props> = ({
                           <td className="px-3 py-1.5 font-semibold text-slate-200">{row.type}</td>
                           <td className="px-3 py-1.5 font-semibold text-white">{row.symbol}</td>
                           <td className="px-3 py-1.5 text-right font-mono text-slate-300">
-                            {row.shares > 0 ? formatShares(row.shares) : '—'}
+                            {preview.cash_only
+                              ? row.fx_rate
+                                ? row.fx_rate.toFixed(4)
+                                : '—'
+                              : row.shares > 0
+                                ? formatShares(row.shares)
+                                : '—'}
                           </td>
                           <td className="px-3 py-1.5 text-right font-mono text-white">
                             {formatCurrency(row.price, 'USD')}
                           </td>
                           <td className="px-3 py-1.5 text-right font-mono text-slate-400">
-                            {formatCurrency(row.fee, 'USD')}
+                            {preview.cash_only
+                              ? row.fx_rate
+                                ? formatCurrency(row.price * row.fx_rate, 'MXN')
+                                : '—'
+                              : formatCurrency(row.fee, 'USD')}
                           </td>
                           <td className="px-3 py-1.5 text-slate-400">{row.notes || '—'}</td>
                         </tr>
@@ -239,12 +266,25 @@ export const ImportModal: React.FC<Props> = ({
                 </div>
 
                 {hasExistingTransactions && (
-                  <div className="flex flex-wrap gap-4 rounded-xl border border-slate-800 bg-[#090e1a] px-4 py-3 text-xs text-slate-300">
+                  <div className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-[#090e1a] px-4 py-3 text-xs text-slate-300 sm:flex-row sm:flex-wrap sm:gap-4">
+                    {preview.cash_only && (
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="radio"
+                          checked={replaceMode === 'replace_cash'}
+                          onChange={() => setReplaceMode('replace_cash')}
+                          className="accent-emerald-500"
+                        />
+                        <span className="font-semibold text-emerald-400">
+                          Solo reemplazar depósitos/retiros (conserva tus acciones)
+                        </span>
+                      </label>
+                    )}
                     <label className="flex cursor-pointer items-center gap-2">
                       <input
                         type="radio"
-                        checked={!replace}
-                        onChange={() => setReplace(false)}
+                        checked={replaceMode === 'append'}
+                        onChange={() => setReplaceMode('append')}
                         className="accent-emerald-500"
                       />
                       <span>Agregar a las operaciones existentes</span>
@@ -252,8 +292,8 @@ export const ImportModal: React.FC<Props> = ({
                     <label className="flex cursor-pointer items-center gap-2">
                       <input
                         type="radio"
-                        checked={replace}
-                        onChange={() => setReplace(true)}
+                        checked={replaceMode === 'replace_all'}
+                        onChange={() => setReplaceMode('replace_all')}
                         className="accent-rose-500"
                       />
                       <span className="text-rose-300">Reemplazar toda la cartera actual</span>

@@ -521,3 +521,75 @@ def test_mxn_funding_historical_fx_tracker() -> None:
     assert summary["total_value_mxn"] == pytest.approx(2400.0, abs=0.01)
     assert summary["mxn_funding_pnl"] == pytest.approx(700.0, abs=0.01)
     assert summary["mxn_funding_pnl_pct"] == pytest.approx(41.18, abs=0.05)
+
+
+def test_import_clean_funding_excel_replace_cash_and_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    from openpyxl import Workbook, load_workbook
+
+    monkeypatch.setattr(main.market_data, "get_quotes", lambda symbols, finnhub_api_key="": {"VOO": {"price": 500.0, "previous_close": 495.0, "currency": "USD", "source": "yahoo"}})
+    monkeypatch.setattr(main.market_data, "get_splits", lambda symbols: {})
+    monkeypatch.setattr(main.market_data, "get_dividends", lambda symbols: {})
+    monkeypatch.setattr(main.market_data, "get_fx_rate", lambda c: 20.0 if c == "MXN" else 1.0)
+    monkeypatch.setattr(main.market_data, "get_to_usd_rates", lambda curs: {c: 1.0 for c in curs} | {"USD": 1.0})
+
+    client = TestClient(main.app)
+    client.post(
+        "/api/auth/register",
+        json={"username": "funding_user", "display_name": "Funding", "password": "password123"},
+    )
+    # Existing stock purchase must NOT be touched when importing funding with replace_mode='replace_cash'
+    client.post(
+        "/api/transactions",
+        json={"date": "2024-08-01", "type": "BUY", "symbol": "VOO", "shares": 2, "price": 450, "fee": 0},
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Fondeo MXN - USD"
+    ws["A1"] = "Registro Limpio de Fondeo y Retiros (MXN -> USD)"
+    ws["A3"] = "Resumen"
+    ws["A4"] = "Total Depositado"
+    ws["A8"] = "Fecha"
+    ws["B8"] = "Tipo"
+    ws["C8"] = "USD"
+    ws["D8"] = "Tipo de cambio"
+    ws["E8"] = "Total MXN"
+    ws["F8"] = "Notas"
+    ws.append(["2024-07-29", "Depósito", 1000.00, 18.0, 18000.0, "GBM"])
+    ws.append(["2026-12-17", "Retiro", "(100.00)", 20.0, -2000.0, "Retiro"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    prev = client.post(
+        "/api/import/preview-file",
+        files={"file": ("fondeo.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert prev.status_code == 200
+    pdata = prev.json()
+    assert pdata["valid_count"] == 2
+    assert pdata["error_count"] == 0
+    assert pdata["cash_only"] is True
+    assert pdata["rows"][0]["type"] == "DEPOSIT"
+    assert pdata["rows"][0]["fx_rate"] == pytest.approx(18.0, abs=0.001)
+    assert pdata["rows"][1]["type"] == "WITHDRAWAL"
+    assert pdata["rows"][1]["price"] == pytest.approx(100.0, abs=0.01)
+
+    commit = client.post(
+        "/api/import/commit",
+        json={"rows": pdata["rows"], "replace": False, "replace_mode": "replace_cash"},
+    )
+    assert commit.status_code == 200
+    assert commit.json()["imported"] == 2
+
+    port = client.get("/api/portfolio").json()
+    # VOO still open + 900 net deposited - 900 spent on VOO = 0 cash; net_deposited_mxn = 18000 - 2000 = 16000
+    assert len(port["positions"]) == 1
+    assert port["positions"][0]["symbol"] == "VOO"
+    assert port["summary"]["net_deposited_mxn"] == pytest.approx(16000.0, abs=0.01)
+
+    exp = client.get("/api/export/excel")
+    assert exp.status_code == 200
+    out_wb = load_workbook(io.BytesIO(exp.content), data_only=False)
+    assert "Fondeo MXN - USD" in out_wb.sheetnames
+    assert "Operaciones" in out_wb.sheetnames

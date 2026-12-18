@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { FileSpreadsheet, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { Download, FileSpreadsheet, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { api } from '../api'
 import type { SearchResult, Transaction, TransactionInput, TxType } from '../types'
 import { formatCurrency, formatShares } from '../utils/format'
@@ -399,6 +399,7 @@ export const TransactionModal: React.FC<ModalProps> = ({
 
 interface PanelProps {
   transactions: Transaction[]
+  exportExcelUrl?: string
   onOpenNew: () => void
   onOpenImport: () => void
   onEdit: (tx: Transaction) => void
@@ -408,6 +409,7 @@ interface PanelProps {
 
 export const TransactionsPanel: React.FC<PanelProps> = ({
   transactions,
+  exportExcelUrl,
   onOpenNew,
   onOpenImport,
   onEdit,
@@ -452,6 +454,16 @@ export const TransactionsPanel: React.FC<PanelProps> = ({
               <Trash2 className="h-3.5 w-3.5" />
               Limpiar
             </button>
+          )}
+          {exportExcelUrl && transactions.length > 0 && (
+            <a
+              href={exportExcelUrl}
+              download="Fondeo_y_Movimientos.xlsx"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417] px-3.5 py-1.5 text-xs font-semibold text-white hover:border-[#00C805]/60 hover:text-[#00C805]"
+            >
+              <Download className="h-3.5 w-3.5 text-[#00C805]" />
+              Exportar Excel
+            </a>
           )}
           <button
             type="button"

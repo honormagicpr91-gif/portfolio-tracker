@@ -318,5 +318,6 @@ export interface ImportPreviewResponse {
   total_rows: number
   valid_count: number
   error_count: number
+  cash_only?: boolean
   detected_columns: Record<string, number>
 }

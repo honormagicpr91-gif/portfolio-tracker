@@ -1374,6 +1374,7 @@ export default function App() {
             {tab === 'transactions' && (
               <TransactionsPanel
                 transactions={transactions}
+                exportExcelUrl={api.getExportExcelUrl(activePortfolioId)}
                 onOpenNew={() => {
                   setEditingTx(null)
                   setTxModalOpen(true)

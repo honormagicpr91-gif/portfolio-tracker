@@ -161,9 +161,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, filename: 'pasted.csv' }),
     }),
-  commitImport: (rows: TransactionInput[], replace: boolean, portfolioId?: number | null) =>
+  commitImport: (
+    rows: TransactionInput[],
+    replace: boolean,
+    portfolioId?: number | null,
+    replaceMode?: 'append' | 'replace_all' | 'replace_cash',
+  ) =>
     request<{ imported: number }>(withPid('/api/import/commit', portfolioId), {
       method: 'POST',
-      body: JSON.stringify({ rows, replace }),
+      body: JSON.stringify({ rows, replace, replace_mode: replaceMode }),
     }),
+  getExportExcelUrl: (portfolioId?: number | null) =>
+    withPid('/api/export/excel', portfolioId),
 }

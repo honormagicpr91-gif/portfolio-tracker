@@ -868,6 +868,7 @@ def create_transaction(
 def create_transactions_bulk(
     items: list[dict[str, Any]],
     replace: bool = False,
+    replace_types: list[str] | None = None,
     user_id: int = 1,
     portfolio_id: int | None = None,
 ) -> int:
@@ -881,6 +882,16 @@ def create_transactions_bulk(
                 _q("DELETE FROM transactions WHERE user_id = ? AND portfolio_id = ?"),
                 (user_id, pid),
             )
+        elif replace_types:
+            clean_types = [str(t).upper().strip() for t in replace_types if str(t).strip()]
+            if clean_types:
+                placeholders = ", ".join("?" for _ in clean_types)
+                conn.execute(
+                    _q(
+                        f"DELETE FROM transactions WHERE user_id = ? AND portfolio_id = ? AND type IN ({placeholders})"
+                    ),
+                    (user_id, pid, *clean_types),
+                )
         sql = _q(
             """
             INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at)

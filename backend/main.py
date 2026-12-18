@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import io
 import os
 import re
 import threading
@@ -15,8 +16,11 @@ import httpx
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 
 import company_profiles
@@ -95,6 +99,7 @@ class ImportTextIn(BaseModel):
 class ImportCommitIn(BaseModel):
     rows: list[TransactionIn]
     replace: bool = False
+    replace_mode: str | None = None  # "append" | "replace_all" | "replace_cash"
 
 
 def _get_invite_code() -> str:
@@ -849,16 +854,168 @@ def commit_import(
     portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, int]:
+    mode = (payload.replace_mode or ("replace_all" if payload.replace else "append")).lower()
+    replace_all = mode == "replace_all"
+    replace_types = ["DEPOSIT", "WITHDRAWAL"] if mode == "replace_cash" else None
     try:
         count = db.create_transactions_bulk(
             [row.model_dump() for row in payload.rows],
-            replace=payload.replace,
+            replace=replace_all,
+            replace_types=replace_types,
             user_id=user["id"],
             portfolio_id=portfolio_id,
         )
         return {"imported": count}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/export/excel")
+def export_portfolio_excel(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> StreamingResponse:
+    """Generate a clean .xlsx workbook with Sheet 1 (Fondeo MXN-USD) and Sheet 2 (Operaciones)."""
+    try:
+        txs = db.list_transactions(user_id=user["id"], portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    live_mxn = market_data.get_fx_rate("MXN")
+    cash_txs = [t for t in txs if t["type"] in {"DEPOSIT", "WITHDRAWAL"}]
+    trade_txs = [t for t in txs if t["type"] not in {"DEPOSIT", "WITHDRAWAL"}]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Fondeo MXN - USD"
+
+    header_fill = PatternFill("solid", fgColor="121417")
+    summary_fill = PatternFill("solid", fgColor="E2F0D9")
+    net_fill = PatternFill("solid", fgColor="C6E0B4")
+    wit_fill = PatternFill("solid", fgColor="FFF1EC")
+    title_font = Font(name="Calibri", size=14, bold=True, color="121417")
+    hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    bold_font = Font(name="Calibri", size=11, bold=True, color="121417")
+    reg_font = Font(name="Calibri", size=10.5, color="1E2125")
+    green_font = Font(name="Calibri", size=10.5, bold=True, color="007A03")
+    red_font = Font(name="Calibri", size=10.5, bold=True, color="C43800")
+    thin_border = Border(
+        left=Side(style="thin", color="D0D7DE"),
+        right=Side(style="thin", color="D0D7DE"),
+        top=Side(style="thin", color="D0D7DE"),
+        bottom=Side(style="thin", color="D0D7DE"),
+    )
+
+    ws["A1"] = "Registro Limpio de Fondeo y Retiros (MXN -> USD)"
+    ws["A1"].font = title_font
+
+    for col, title in enumerate(["Resumen", "Operaciones", "Total USD", "TC Promedio", "Total MXN"], start=1):
+        c = ws.cell(row=3, column=col, value=title)
+        c.fill = header_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center" if col > 1 else "left", vertical="center")
+
+    start_row = 9
+    end_row = max(start_row, start_row + len(cash_txs) - 1)
+    summary_defs = [
+        ("Total Depositado", f'=COUNTIF(B{start_row}:B{end_row},"Depósito")', f'=SUMIF(C{start_row}:C{end_row},">0")', "=IF(C4<>0,E4/C4,0)", f'=SUMIF(E{start_row}:E{end_row},">0")', summary_fill, bold_font),
+        ("Total Retirado", f'=COUNTIF(B{start_row}:B{end_row},"Retiro")', f'=SUMIF(C{start_row}:C{end_row},"<0")', "=IF(C5<>0,E5/C5,0)", f'=SUMIF(E{start_row}:E{end_row},"<0")', wit_fill, red_font),
+        ("Neto Transferido (Real)", f'=COUNT(C{start_row}:C{end_row})', "=C4+C5", "=IF(C6<>0,E6/C6,0)", "=E4+E5", net_fill, bold_font),
+    ]
+    for idx, (label, cnt_f, usd_f, fx_f, mxn_f, fill, fnt) in enumerate(summary_defs, start=4):
+        ws.cell(row=idx, column=1, value=label)
+        ws.cell(row=idx, column=2, value=cnt_f)
+        ws.cell(row=idx, column=3, value=usd_f)
+        ws.cell(row=idx, column=4, value=fx_f)
+        ws.cell(row=idx, column=5, value=mxn_f)
+        for col in range(1, 6):
+            cell = ws.cell(row=idx, column=col)
+            cell.fill = fill
+            cell.font = fnt
+            cell.border = thin_border
+        ws.cell(row=idx, column=2).alignment = Alignment(horizontal="center")
+        ws.cell(row=idx, column=3).number_format = "$#,##0.00;($#,##0.00)"
+        ws.cell(row=idx, column=4).number_format = "0.0000"
+        ws.cell(row=idx, column=5).number_format = "$#,##0.00;($#,##0.00)"
+
+    for col, h in enumerate(["Fecha", "Tipo", "USD", "Tipo de cambio", "Total MXN", "Notas"], start=1):
+        cell = ws.cell(row=8, column=col, value=h)
+        cell.fill = header_fill
+        cell.font = hdr_font
+        cell.alignment = Alignment(
+            horizontal="center" if col in {1, 2} else ("right" if col in {3, 4, 5} else "left"),
+            vertical="center",
+        )
+
+    for i, tx in enumerate(cash_txs):
+        r = start_row + i
+        is_dep = tx["type"] == "DEPOSIT"
+        usd_val = float(tx.get("price", 0) or 0) * (1.0 if is_dep else -1.0)
+        fx_val = float(tx["fx_rate"]) if (tx.get("fx_rate") and float(tx["fx_rate"]) > 0) else live_mxn
+        try:
+            dt_val: Any = datetime.strptime(str(tx["date"])[:10], "%Y-%m-%d").date()
+        except ValueError:
+            dt_val = str(tx["date"])[:10]
+
+        c_date = ws.cell(row=r, column=1, value=dt_val)
+        c_date.number_format = "yyyy-mm-dd"
+        c_date.alignment = Alignment(horizontal="center")
+
+        c_tipo = ws.cell(row=r, column=2, value="Depósito" if is_dep else "Retiro")
+        c_tipo.alignment = Alignment(horizontal="center")
+        c_tipo.font = green_font if is_dep else red_font
+
+        c_usd = ws.cell(row=r, column=3, value=round(usd_val, 2))
+        c_usd.number_format = "#,##0.00;(#,##0.00)"
+
+        c_fx = ws.cell(row=r, column=4, value=round(fx_val, 4))
+        c_fx.number_format = "0.0000"
+
+        c_mxn = ws.cell(row=r, column=5, value=f"=C{r}*D{r}")
+        c_mxn.number_format = "$#,##0.00;($#,##0.00)"
+
+        ws.cell(row=r, column=6, value=str(tx.get("notes") or ""))
+        for col in range(1, 7):
+            cell = ws.cell(row=r, column=col)
+            cell.border = thin_border
+            if col != 2:
+                cell.font = reg_font
+            if not is_dep:
+                cell.fill = wit_fill
+
+    ws.freeze_panes = "A9"
+    for idx, w in enumerate([14, 13, 15, 16, 18, 28], start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
+
+    # Sheet 2: Stock/ETF/Dividend Trades
+    ws2 = wb.create_sheet("Operaciones")
+    t_headers = ["Fecha", "Tipo", "Ticker", "Cantidad", "Precio", "Moneda", "Comision", "Notas"]
+    for col, h in enumerate(t_headers, start=1):
+        c = ws2.cell(row=1, column=col, value=h)
+        c.fill = header_fill
+        c.font = hdr_font
+    type_es = {"BUY": "Compra", "SELL": "Venta", "DIVIDEND": "Dividendo"}
+    for i, tx in enumerate(trade_txs, start=2):
+        ws2.cell(row=i, column=1, value=str(tx.get("date", ""))[:10])
+        ws2.cell(row=i, column=2, value=type_es.get(tx["type"], tx["type"]))
+        ws2.cell(row=i, column=3, value=tx.get("symbol", ""))
+        ws2.cell(row=i, column=4, value=float(tx.get("shares", 0) or 0))
+        ws2.cell(row=i, column=5, value=float(tx.get("price", 0) or 0))
+        ws2.cell(row=i, column=6, value=tx.get("currency", "USD"))
+        ws2.cell(row=i, column=7, value=float(tx.get("fee", 0) or 0))
+        ws2.cell(row=i, column=8, value=tx.get("notes", ""))
+    ws2.freeze_panes = "A2"
+    for idx, w in enumerate([13, 12, 12, 13, 13, 10, 12, 28], start=1):
+        ws2.column_dimensions[get_column_letter(idx)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Fondeo_y_Movimientos.xlsx"'},
+    )
 
 
 @app.get("/api/search")
