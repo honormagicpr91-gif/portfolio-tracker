@@ -200,12 +200,14 @@ def init_db() -> None:
                     price DOUBLE PRECISION NOT NULL DEFAULT 0,
                     fee DOUBLE PRECISION NOT NULL DEFAULT 0,
                     currency TEXT NOT NULL DEFAULT 'USD',
+                    fx_rate DOUBLE PRECISION,
                     notes TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 )
                 """
             )
             conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS portfolio_id INTEGER")
+            conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions (user_id, date, id)"
             )
@@ -309,17 +311,20 @@ def init_db() -> None:
                     price REAL NOT NULL DEFAULT 0,
                     fee REAL NOT NULL DEFAULT 0,
                     currency TEXT NOT NULL DEFAULT 'USD',
+                    fx_rate REAL,
                     notes TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 )
                 """
             )
-            # Migrate legacy SQLite transactions table if user_id or portfolio_id column was missing
+            # Migrate legacy SQLite transactions table if user_id, portfolio_id, or fx_rate column was missing
             tx_cols = {r["name"] for r in _fetchall(conn, "PRAGMA table_info(transactions)")}
             if "user_id" not in tx_cols:
                 conn.execute("ALTER TABLE transactions ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
             if "portfolio_id" not in tx_cols:
                 conn.execute("ALTER TABLE transactions ADD COLUMN portfolio_id INTEGER")
+            if "fx_rate" not in tx_cols:
+                conn.execute("ALTER TABLE transactions ADD COLUMN fx_rate REAL")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions (user_id, date, id)"
             )
@@ -773,7 +778,7 @@ def list_transactions(user_id: int = 1, portfolio_id: int | None = None) -> list
         pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         return _fetchall(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE user_id = ? AND portfolio_id = ? ORDER BY date ASC, id ASC",
+            "SELECT id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at FROM transactions WHERE user_id = ? AND portfolio_id = ? ORDER BY date ASC, id ASC",
             (user_id, pid),
         )
 
@@ -788,6 +793,13 @@ def _normalize_tx(payload: dict[str, Any], base: dict[str, Any] | None = None) -
     if tx_type in {"DEPOSIT", "WITHDRAWAL"}:
         symbol = "CASH"
 
+    raw_fx = payload.get("fx_rate", src.get("fx_rate"))
+    fx_val: float | None = None
+    if raw_fx is not None and str(raw_fx).strip() != "":
+        parsed_fx = float(raw_fx)
+        if parsed_fx > 0:
+            fx_val = parsed_fx
+
     return (
         str(payload.get("date", src.get("date", ""))),
         tx_type,
@@ -796,6 +808,7 @@ def _normalize_tx(payload: dict[str, Any], base: dict[str, Any] | None = None) -
         float(payload.get("price", src.get("price", 0))),
         float(payload.get("fee", src.get("fee", 0))),
         str(payload.get("currency", src.get("currency", "USD"))).upper().strip() or "USD",
+        fx_val,
         str(payload.get("notes", src.get("notes", ""))).strip(),
     )
 
@@ -809,7 +822,7 @@ def get_transaction(
         pid = _resolve_portfolio_id_conn(conn, user_id, portfolio_id)
         return _fetchone(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
+            "SELECT id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
             (tx_id, user_id, pid),
         )
 
@@ -827,9 +840,9 @@ def create_transaction(
             row = _fetchone(
                 conn,
                 """
-                INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                RETURNING id, date, type, symbol, shares, price, fee, currency, notes, created_at
+                INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                RETURNING id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at
                 """,
                 (user_id, pid, *fields, now_iso),
             )
@@ -837,15 +850,15 @@ def create_transaction(
             return row
         cur = conn.execute(
             """
-            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (user_id, pid, *fields, now_iso),
         )
         tx_id = int(cur.lastrowid)
         row = _fetchone(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ?",
+            "SELECT id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at FROM transactions WHERE id = ?",
             (tx_id,),
         )
         assert row is not None
@@ -870,8 +883,8 @@ def create_transactions_bulk(
             )
         sql = _q(
             """
-            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (user_id, portfolio_id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         )
         if is_postgres():
@@ -898,7 +911,7 @@ def update_transaction(
             _q(
                 """
                 UPDATE transactions
-                SET date = ?, type = ?, symbol = ?, shares = ?, price = ?, fee = ?, currency = ?, notes = ?
+                SET date = ?, type = ?, symbol = ?, shares = ?, price = ?, fee = ?, currency = ?, fx_rate = ?, notes = ?
                 WHERE id = ? AND user_id = ? AND portfolio_id = ?
                 """
             ),
@@ -906,7 +919,7 @@ def update_transaction(
         )
         return _fetchone(
             conn,
-            "SELECT id, date, type, symbol, shares, price, fee, currency, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
+            "SELECT id, date, type, symbol, shares, price, fee, currency, fx_rate, notes, created_at FROM transactions WHERE id = ? AND user_id = ? AND portfolio_id = ?",
             (tx_id, user_id, pid),
         )
 

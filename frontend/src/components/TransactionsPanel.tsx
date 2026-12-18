@@ -16,6 +16,7 @@ interface ModalProps {
   initial?: Transaction | null
   presetSymbol?: string
   presetPrice?: number
+  liveUsdToMxn?: number
   portfolioId?: number | null
   onClose: () => void
   onSaved: () => Promise<void>
@@ -25,6 +26,7 @@ export const TransactionModal: React.FC<ModalProps> = ({
   initial,
   presetSymbol,
   presetPrice,
+  liveUsdToMxn,
   portfolioId,
   onClose,
   onSaved,
@@ -37,6 +39,15 @@ export const TransactionModal: React.FC<ModalProps> = ({
   const [price, setPrice] = useState(
     initial ? String(initial.price) : presetPrice && presetPrice > 0 ? String(presetPrice) : ''
   )
+  const [fxRate, setFxRate] = useState(
+    initial?.fx_rate && initial.fx_rate > 0 ? String(initial.fx_rate) : ''
+  )
+  const [mxnTotal, setMxnTotal] = useState(() => {
+    if (initial?.fx_rate && initial.fx_rate > 0 && initial.price > 0) {
+      return (initial.price * initial.fx_rate).toFixed(2)
+    }
+    return ''
+  })
   const [fee, setFee] = useState(initial ? String(initial.fee) : '0')
   const [notes, setNotes] = useState(initial?.notes ?? '')
   const [saving, setSaving] = useState(false)
@@ -47,6 +58,45 @@ export const TransactionModal: React.FC<ModalProps> = ({
 
   const needsSymbol = type === 'BUY' || type === 'SELL' || type === 'DIVIDEND'
   const needsShares = type === 'BUY' || type === 'SELL'
+  const isCashFlow = type === 'DEPOSIT' || type === 'WITHDRAWAL'
+
+  const handleUsdChange = (val: string) => {
+    setPrice(val)
+    const usdNum = Number(val)
+    const fxNum = Number(fxRate)
+    if (Number.isFinite(usdNum) && usdNum > 0 && Number.isFinite(fxNum) && fxNum > 0) {
+      setMxnTotal((usdNum * fxNum).toFixed(2))
+    } else if (!val) {
+      setMxnTotal('')
+    }
+  }
+
+  const handleFxChange = (val: string) => {
+    setFxRate(val)
+    const usdNum = Number(price)
+    const fxNum = Number(val)
+    if (Number.isFinite(usdNum) && usdNum > 0 && Number.isFinite(fxNum) && fxNum > 0) {
+      setMxnTotal((usdNum * fxNum).toFixed(2))
+    } else if (!val) {
+      setMxnTotal('')
+    }
+  }
+
+  const handleMxnChange = (val: string) => {
+    setMxnTotal(val)
+    const mxnNum = Number(val)
+    const usdNum = Number(price)
+    const fxNum = Number(fxRate)
+    if (Number.isFinite(mxnNum) && mxnNum > 0) {
+      if (Number.isFinite(usdNum) && usdNum > 0) {
+        setFxRate((mxnNum / usdNum).toFixed(4))
+      } else if (Number.isFinite(fxNum) && fxNum > 0) {
+        setPrice((mxnNum / fxNum).toFixed(2))
+      }
+    } else if (!val) {
+      setFxRate('')
+    }
+  }
 
   useEffect(() => {
     if (!needsSymbol || symbol.trim().length < 2) {
@@ -84,6 +134,8 @@ export const TransactionModal: React.FC<ModalProps> = ({
       return
     }
 
+    const parsedFx = isCashFlow && Number(fxRate) > 0 ? Number(fxRate) : null
+
     const payload: TransactionInput = {
       date,
       type,
@@ -92,6 +144,7 @@ export const TransactionModal: React.FC<ModalProps> = ({
       price: parsedPrice,
       fee: Number.isFinite(parsedFee) && parsedFee >= 0 ? parsedFee : 0,
       currency: 'USD',
+      fx_rate: parsedFx,
       notes: notes.trim(),
     }
 
@@ -226,15 +279,19 @@ export const TransactionModal: React.FC<ModalProps> = ({
 
             <div className={needsShares ? '' : 'sm:col-span-2'}>
               <label className="block text-xs font-medium text-slate-400">
-                {needsShares ? 'Precio por acción (USD)' : 'Monto total (USD)'}
+                {needsShares
+                  ? 'Precio por acción (USD)'
+                  : isCashFlow
+                    ? 'USD comprados / transferidos'
+                    : 'Monto total (USD)'}
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 value={price}
-                onChange={(e) => setPrice(e.target.value)}
-                placeholder="185.50"
+                onChange={(e) => handleUsdChange(e.target.value)}
+                placeholder={isCashFlow ? '100.00' : '185.50'}
                 required
                 className="mt-1 w-full rounded border border-[#26292e] bg-black px-3 py-2 text-sm text-white focus:border-[#00C805] focus:outline-none"
               />
@@ -252,6 +309,54 @@ export const TransactionModal: React.FC<ModalProps> = ({
               />
             </div>
           </div>
+
+          {isCashFlow && (
+            <div className="rounded-lg border border-[#26292e] bg-black/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#d4d8dd]">
+                  Fondeo en MXN (opcional)
+                </span>
+                {liveUsdToMxn && liveUsdToMxn > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleFxChange(liveUsdToMxn.toFixed(2))}
+                    className="text-[10px] font-medium text-[#00C805] hover:underline"
+                  >
+                    Usar TC actual (${liveUsdToMxn.toFixed(2)})
+                  </button>
+                )}
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-[#8c939a]">Tipo de cambio (MXN/USD)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={fxRate}
+                    onChange={(e) => handleFxChange(e.target.value)}
+                    placeholder="Ej. 17.00"
+                    className="mt-1 w-full rounded border border-[#26292e] bg-[#121417] px-2.5 py-1.5 text-xs text-white placeholder-[#525860] tabular-nums focus:border-[#00C805] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#8c939a]">Total transferido (MXN)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={mxnTotal}
+                    onChange={(e) => handleMxnChange(e.target.value)}
+                    placeholder="Ej. 1700.00"
+                    className="mt-1 w-full rounded border border-[#26292e] bg-[#121417] px-2.5 py-1.5 text-xs text-white placeholder-[#525860] tabular-nums focus:border-[#00C805] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <p className="mt-1.5 text-[10px] text-[#6c737a]">
+                Escribe el tipo de cambio o los pesos transferidos (el otro se calcula solo). No afecta tu % TWR de bolsa.
+              </p>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-400">Notas (opcional)</label>
@@ -392,7 +497,9 @@ export const TransactionsPanel: React.FC<PanelProps> = ({
                       {tx.date}
                       {isShareTx
                         ? ` · ${formatShares(tx.shares)} × ${formatCurrency(tx.price, 'USD')}`
-                        : ''}
+                        : tx.fx_rate && tx.fx_rate > 0
+                          ? ` · ${formatCurrency(tx.price * tx.fx_rate, 'MXN')} (TC $${tx.fx_rate.toFixed(2)})`
+                          : ''}
                     </div>
                     {tx.notes && (
                       <div className="mt-0.5 truncate text-[11px] text-[#6c737a]">{tx.notes}</div>
@@ -463,7 +570,12 @@ export const TransactionsPanel: React.FC<PanelProps> = ({
                         {formatCurrency(tx.price, 'USD')}
                       </td>
                       <td className="py-3.5 text-right font-semibold text-white tabular-nums">
-                        {formatCurrency(total, 'USD')}
+                        <div>{formatCurrency(total, 'USD')}</div>
+                        {!isShareTx && tx.fx_rate && tx.fx_rate > 0 && (
+                          <div className="text-[10px] font-normal text-[#8c939a]">
+                            {formatCurrency(total * tx.fx_rate, 'MXN')} (TC ${tx.fx_rate.toFixed(2)})
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 pl-4 text-xs text-[#8c939a]">{tx.notes || '—'}</td>
                       <td className="py-3.5 text-right">

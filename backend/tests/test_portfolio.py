@@ -474,6 +474,7 @@ def test_market_pulse_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
         "QQQ": {"price": 525.0, "previous_close": 520.0, "market_state": "REGULAR"},
         "^DJI": {"price": 44100.0, "previous_close": 44000.0, "market_state": "REGULAR"},
         "^VIX": {"price": 14.2, "previous_close": 15.5, "market_state": "REGULAR"},
+        "MXN=X": {"price": 20.15, "previous_close": 20.05, "market_state": "REGULAR"},
         "BTC-USD": {"price": 102000.0, "previous_close": 100000.0, "market_state": "REGULAR"},
     }
     fake_hist = {
@@ -494,7 +495,29 @@ def test_market_pulse_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert body["market_state"] == "REGULAR"
     assert body["market_label"] == "Mercado abierto"
     labels = [i["label"] for i in body["items"]]
-    assert labels == ["SPY", "QQQ", "DOW", "VIX", "BTC"]
+    assert labels == ["SPY", "QQQ", "DOW", "VIX", "USD/MXN", "BTC"]
     vix_item = next(i for i in body["items"] if i["label"] == "VIX")
     assert vix_item["vix_regime"] == "Calma"
     assert len(vix_item["sparkline"]) >= 2
+
+
+def test_mxn_funding_historical_fx_tracker() -> None:
+    # User transferred $100 USD at 17.00 MXN (= 1,700 MXN) and bought 1 share @ $100 USD
+    # Today the share is worth $120 USD and live USD/MXN is 20.00 -> portfolio worth 2,400 MXN
+    # Real MXN profit = 2,400 - 1,700 = +700 MXN (+41.18%), while stock gain is +$20 USD (+20%)
+    txs = [
+        {"id": 1, "date": "2024-10-19", "type": "DEPOSIT", "symbol": "CASH", "shares": 0, "price": 100.0, "fee": 0, "currency": "USD", "fx_rate": 17.0},
+        {"id": 2, "date": "2024-10-19", "type": "BUY", "symbol": "VOO", "shares": 1.0, "price": 100.0, "fee": 0, "currency": "USD"},
+    ]
+    quotes = {
+        "VOO": {"price": 120.0, "previous_close": 118.0, "currency": "USD", "source": "yahoo"},
+    }
+    res = portfolio_engine.compute_portfolio_state(txs, quotes, fx_rate=1.0, usd_to_mxn=20.0)
+    summary = res["summary"]
+    assert summary["cash_balance"] == pytest.approx(0.0, abs=0.01)
+    assert summary["total_value"] == pytest.approx(120.0, abs=0.01)
+    assert summary["usd_to_mxn"] == pytest.approx(20.0, abs=0.01)
+    assert summary["net_deposited_mxn"] == pytest.approx(1700.0, abs=0.01)
+    assert summary["total_value_mxn"] == pytest.approx(2400.0, abs=0.01)
+    assert summary["mxn_funding_pnl"] == pytest.approx(700.0, abs=0.01)
+    assert summary["mxn_funding_pnl_pct"] == pytest.approx(41.18, abs=0.05)

@@ -151,6 +151,11 @@ export const PerformanceChart: React.FC<Props> = ({
   const firstPoint = series[0]
   const lastPoint = series[series.length - 1]
   const activeTimeframeMeta = TIMEFRAMES.find((t) => t.id === timeframe) ?? TIMEFRAMES[6]
+  const usdToMxn =
+    currency === 'USD'
+      ? (summary?.usd_to_mxn ?? performance?.usd_to_mxn ?? 0)
+      : 0
+  const showMxnMirror = currency === 'USD' && usdToMxn > 1.0
 
   // Compute live hero numbers (dynamically swapping when scrubbing the chart)
   // Uses true gain (total_pnl = market - cost + realized + dividends) so new deposits/buys are NEVER counted as profit.
@@ -259,9 +264,23 @@ export const PerformanceChart: React.FC<Props> = ({
     <section className="min-w-0">
       {/* Hero Portfolio Balance Header — Pure Robinhood */}
       <div className="select-none">
-        <div className="text-[13px] font-medium text-[#8c939a]">Inversión total</div>
-        <div className="mt-1 text-[32px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
-          {formatCurrency(heroDisplay.value, currency)}
+        <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[#8c939a]">
+          <span>Inversión total</span>
+          {showMxnMirror && (
+            <span className="rounded bg-[#121417] px-1.5 py-0.5 text-[10px] font-medium text-[#8c939a] tabular-nums">
+              TC ${usdToMxn.toFixed(2)} MXN
+            </span>
+          )}
+        </div>
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <div className="text-[32px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
+            {formatCurrency(heroDisplay.value, currency)}
+          </div>
+          {showMxnMirror && (
+            <span className="text-[14px] font-medium text-[#8c939a] tabular-nums sm:text-[16px]">
+              ≈ {formatCurrency(heroDisplay.value * usdToMxn, 'MXN')}
+            </span>
+          )}
         </div>
 
         {/* Primary Period Return Line */}
@@ -269,6 +288,11 @@ export const PerformanceChart: React.FC<Props> = ({
           <span className="font-semibold" style={{ color: liveStrokeColor }}>
             {formatSignedCurrency(heroDisplay.deltaDollar, currency)} ({formatPct(heroDisplay.deltaPct)})
           </span>
+          {showMxnMirror && (
+            <span className="text-[12px] font-medium text-[#9ba3ab]">
+              · ≈ {formatSignedCurrency(heroDisplay.deltaDollar * usdToMxn, 'MXN')}
+            </span>
+          )}
           <span className="text-[#8c939a]">{heroDisplay.caption}</span>
         </div>
 
@@ -281,7 +305,12 @@ export const PerformanceChart: React.FC<Props> = ({
                 style={{ color: summary.day_pnl >= 0 ? '#00C805' : '#FF5000' }}
               >
                 {formatSignedCurrency(summary.day_pnl, currency)} ({formatPct(summary.day_pnl_pct)})
-              </strong>{' '}
+              </strong>
+              {showMxnMirror && (
+                <span className="ml-1 text-[11px] text-[#9ba3ab]">
+                  (≈ {formatSignedCurrency(summary.day_pnl * usdToMxn, 'MXN')})
+                </span>
+              )}{' '}
               Hoy
             </span>
           )}

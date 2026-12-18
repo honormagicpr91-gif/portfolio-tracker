@@ -330,8 +330,9 @@ def compute_portfolio_state(
     histories: dict[str, list[dict[str, Any]]] | None = None,
     to_usd_rates: dict[str, float] | None = None,
     dividends_by_symbol: dict[str, list[dict[str, Any]]] | None = None,
+    usd_to_mxn: float = 1.0,
 ) -> dict[str, Any]:
-    """Compute open positions, cash balance, realized/unrealized P&L, and summary metrics in USD -> display currency."""
+    """Compute open positions, cash balance, realized/unrealized P&L, and MXN funding tracker in USD -> display currency."""
     adjusted_txs, applied_splits = adjust_transactions_for_splits(
         transactions=transactions,
         splits_by_symbol=splits_by_symbol,
@@ -345,6 +346,8 @@ def compute_portfolio_state(
     cash_balance = 0.0
     total_deposited = 0.0
     total_withdrawn = 0.0
+    total_deposited_mxn = 0.0
+    total_withdrawn_mxn = 0.0
     total_dividends = 0.0
     total_realized_pnl = 0.0
     auto_dividends_count = 0
@@ -352,17 +355,35 @@ def compute_portfolio_state(
     for tx in ordered:
         tx_type = tx["type"]
         sym = tx["symbol"]
+        tx_cur = str(tx.get("currency") or "USD").upper().strip()
         tx_to_usd = _rate_to_usd(tx.get("currency"), to_usd_rates)
         shares = float(tx.get("shares", 0) or 0)
-        price_usd = float(tx.get("price", 0) or 0) * tx_to_usd
+        raw_price = float(tx.get("price", 0) or 0)
+        price_usd = raw_price * tx_to_usd
         fee_usd = float(tx.get("fee", 0) or 0) * tx_to_usd
+        hist_fx = tx.get("fx_rate")
+        hist_fx_num = float(hist_fx) if (hist_fx is not None and float(hist_fx) > 0) else None
 
         if tx_type == "DEPOSIT":
-            cash_balance += price_usd
-            total_deposited += price_usd
+            if tx_cur == "MXN":
+                mxn_amt = raw_price
+                usd_amt = (raw_price / hist_fx_num) if hist_fx_num else price_usd
+            else:
+                usd_amt = price_usd
+                mxn_amt = (usd_amt * hist_fx_num) if hist_fx_num else (usd_amt * usd_to_mxn)
+            cash_balance += usd_amt
+            total_deposited += usd_amt
+            total_deposited_mxn += mxn_amt
         elif tx_type == "WITHDRAWAL":
-            cash_balance = max(0.0, cash_balance - price_usd)
-            total_withdrawn += price_usd
+            if tx_cur == "MXN":
+                mxn_amt = raw_price
+                usd_amt = (raw_price / hist_fx_num) if hist_fx_num else price_usd
+            else:
+                usd_amt = price_usd
+                mxn_amt = (usd_amt * hist_fx_num) if hist_fx_num else (usd_amt * usd_to_mxn)
+            cash_balance = max(0.0, cash_balance - usd_amt)
+            total_withdrawn += usd_amt
+            total_withdrawn_mxn += mxn_amt
         elif tx_type == "DIVIDEND":
             if tx.get("auto_dividend"):
                 auto_dividends_count += 1
@@ -482,6 +503,11 @@ def compute_portfolio_state(
     day_pnl_pct = (total_day_pnl / prev_holdings_value * 100.0) if prev_holdings_value > 1e-9 else 0.0
     total_return = unrealized_total + total_realized_pnl + total_dividends
 
+    net_deposited_mxn = max(0.0, total_deposited_mxn - total_withdrawn_mxn)
+    total_value_mxn = total_portfolio_value * usd_to_mxn
+    mxn_funding_pnl = (total_value_mxn - net_deposited_mxn) if net_deposited_mxn > 1e-6 else 0.0
+    mxn_funding_pnl_pct = (mxn_funding_pnl / net_deposited_mxn * 100.0) if net_deposited_mxn > 1e-6 else 0.0
+
     return {
         "summary": {
             "total_value": round(total_portfolio_value * fx_rate, 2),
@@ -499,6 +525,11 @@ def compute_portfolio_state(
             "total_deposited": round(total_deposited * fx_rate, 2),
             "total_withdrawn": round(total_withdrawn * fx_rate, 2),
             "fx_rate": round(fx_rate, 6),
+            "usd_to_mxn": round(usd_to_mxn, 4),
+            "total_value_mxn": round(total_value_mxn, 2),
+            "net_deposited_mxn": round(net_deposited_mxn, 2),
+            "mxn_funding_pnl": round(mxn_funding_pnl, 2),
+            "mxn_funding_pnl_pct": round(mxn_funding_pnl_pct, 2),
         },
         "positions": positions,
         "closed_positions": closed_positions,

@@ -11,6 +11,7 @@ export interface Transaction {
   price: number
   fee: number
   currency: string
+  fx_rate?: number | null
   notes: string
   created_at: string
 }
@@ -23,6 +24,7 @@ export interface TransactionInput {
   price: number
   fee: number
   currency?: string
+  fx_rate?: number | null
   notes?: string
 }
 
@@ -77,6 +79,11 @@ export interface PortfolioSummary {
   total_deposited: number
   total_withdrawn: number
   fx_rate: number
+  usd_to_mxn?: number
+  total_value_mxn?: number
+  net_deposited_mxn?: number
+  mxn_funding_pnl?: number
+  mxn_funding_pnl_pct?: number
 }
 
 export interface PortfolioResponse {
@@ -109,6 +116,7 @@ export interface PerformanceResponse {
     max_drawdown_pct: number
   }
   display_currency: string
+  usd_to_mxn?: number
   benchmarks_requested: string[]
 }
 

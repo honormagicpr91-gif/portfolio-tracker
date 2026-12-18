@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { Position } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
 import { CompanyLogo } from './CompanyLogo'
@@ -10,6 +10,38 @@ interface Props {
 }
 
 export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectSymbol }) => {
+  const prevPriceRef = useRef<Record<string, number>>({})
+  const [rowFlashes, setRowFlashes] = useState<Record<string, { dir: 'up' | 'down'; seq: number }>>({})
+
+  useEffect(() => {
+    const changed: Record<string, { dir: 'up' | 'down'; seq: number }> = {}
+    for (const pos of positions) {
+      const prev = prevPriceRef.current[pos.symbol]
+      if (prev !== undefined && Math.abs(pos.current_price - prev) > 1e-6) {
+        changed[pos.symbol] = {
+          dir: pos.current_price > prev ? 'up' : 'down',
+          seq: Date.now() + Math.random(),
+        }
+      }
+      prevPriceRef.current[pos.symbol] = pos.current_price
+    }
+    if (Object.keys(changed).length > 0) {
+      setRowFlashes((curr) => ({ ...curr, ...changed }))
+      const timer = setTimeout(() => {
+        setRowFlashes((curr) => {
+          const copy = { ...curr }
+          for (const k of Object.keys(changed)) {
+            if (copy[k]?.seq === changed[k].seq) {
+              delete copy[k]
+            }
+          }
+          return copy
+        })
+      }, 1200)
+      return () => clearTimeout(timer)
+    }
+  }, [positions])
+
   return (
     <section className="min-w-0">
       <div className="flex items-baseline justify-between gap-3">
@@ -37,12 +69,15 @@ export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectS
             {positions.map((pos) => {
               const isUp = pos.unrealized_pnl >= 0
               const isDayUp = pos.day_change_pct >= 0
+              const flash = rowFlashes[pos.symbol]
+              const flashCls =
+                flash?.dir === 'up' ? 'pt-flash-up' : flash?.dir === 'down' ? 'pt-flash-down' : ''
               return (
                 <button
-                  key={pos.symbol}
+                  key={flash ? `${pos.symbol}-m-${flash.seq}` : pos.symbol}
                   type="button"
                   onClick={() => onSelectSymbol(pos.symbol)}
-                  className="flex w-full items-center justify-between gap-3 py-3.5 text-left active:bg-[#121417]"
+                  className={`flex w-full items-center justify-between gap-3 rounded-md px-1 py-3.5 text-left active:bg-[#121417] ${flashCls}`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <CompanyLogo symbol={pos.symbol} domain={pos.website_domain} size={28} />
@@ -107,11 +142,14 @@ export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectS
                 {positions.map((pos) => {
                   const isUp = pos.unrealized_pnl >= 0
                   const isDayUp = pos.day_change_pct >= 0
+                  const flash = rowFlashes[pos.symbol]
+                  const flashCls =
+                    flash?.dir === 'up' ? 'pt-flash-up' : flash?.dir === 'down' ? 'pt-flash-down' : ''
                   return (
                     <tr
-                      key={pos.symbol}
+                      key={flash ? `${pos.symbol}-d-${flash.seq}` : pos.symbol}
                       onClick={() => onSelectSymbol(pos.symbol)}
-                      className="cursor-pointer transition hover:bg-[#121417]"
+                      className={`cursor-pointer transition hover:bg-[#121417] ${flashCls}`}
                     >
                       <td className="py-4 pr-3">
                         <div className="flex items-center gap-2.5">

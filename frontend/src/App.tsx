@@ -1217,6 +1217,22 @@ export default function App() {
                               </strong>
                             </>
                           )}
+                          {summary.net_deposited_mxn && summary.net_deposited_mxn > 0 && (
+                            <>
+                              {' · '}
+                              Fondeo MXN:{' '}
+                              <strong
+                                className="font-semibold"
+                                style={{
+                                  color:
+                                    (summary.mxn_funding_pnl ?? 0) >= 0 ? '#00C805' : '#FF5000',
+                                }}
+                              >
+                                {formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN')} (
+                                {formatPct(summary.mxn_funding_pnl_pct ?? 0)})
+                              </strong>
+                            </>
+                          )}
                         </span>
                       )}
                     </div>
@@ -1281,6 +1297,34 @@ export default function App() {
                           {formatSignedCurrency(summary.total_return, currency)}
                         </div>
                       </div>
+                      {summary.net_deposited_mxn !== undefined && summary.net_deposited_mxn > 0 && (
+                        <>
+                          <div>
+                            <div className="text-[#8c939a]">Transferido (MXN)</div>
+                            <div className="mt-0.5 font-semibold text-white tabular-nums">
+                              {formatCurrency(summary.net_deposited_mxn, 'MXN')}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[#8c939a]">Vale hoy (MXN)</div>
+                            <div className="mt-0.5 font-semibold text-white tabular-nums">
+                              {formatCurrency(summary.total_value_mxn ?? 0, 'MXN')}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[#8c939a]">Ganancia real (MXN)</div>
+                            <div
+                              className="mt-0.5 font-semibold tabular-nums"
+                              style={{
+                                color: (summary.mxn_funding_pnl ?? 0) >= 0 ? '#00C805' : '#FF5000',
+                              }}
+                            >
+                              {formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN')} (
+                              {formatPct(summary.mxn_funding_pnl_pct ?? 0)})
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </section>
@@ -1352,6 +1396,7 @@ export default function App() {
           initial={editingTx}
           presetSymbol={presetBuy?.symbol}
           presetPrice={presetBuy?.price}
+          liveUsdToMxn={summary?.usd_to_mxn}
           portfolioId={activePortfolioId}
           onClose={() => {
             setTxModalOpen(false)

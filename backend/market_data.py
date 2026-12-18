@@ -1080,6 +1080,7 @@ MARKET_PULSE_SPECS: list[dict[str, Any]] = [
     {"symbol": "QQQ", "label": "QQQ", "subtitle": "Nasdaq-100", "is_vix": False},
     {"symbol": "^DJI", "label": "DOW", "subtitle": "Dow Jones", "is_vix": False},
     {"symbol": "^VIX", "label": "VIX", "subtitle": "Volatilidad", "is_vix": True},
+    {"symbol": "MXN=X", "label": "USD/MXN", "subtitle": "Dólar / Peso", "is_vix": False},
     {"symbol": "BTC-USD", "label": "BTC", "subtitle": "Bitcoin 24/7", "is_vix": False},
 ]
 

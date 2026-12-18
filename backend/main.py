@@ -59,6 +59,7 @@ class TransactionIn(BaseModel):
     price: float = Field(default=0, ge=0)
     fee: float = Field(default=0, ge=0)
     currency: str = "USD"
+    fx_rate: float | None = Field(default=None, gt=0)
     notes: str = ""
 
 
@@ -435,6 +436,7 @@ def get_portfolio(
     dividends = market_data.get_dividends(all_asset_symbols)
     currency = settings.get("display_currency", "USD")
     fx_rate = market_data.get_fx_rate(currency)
+    usd_to_mxn = fx_rate if currency.upper() == "MXN" else market_data.get_fx_rate("MXN")
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes, dividends))
     computed = portfolio_engine.compute_portfolio_state(
         txs,
@@ -443,6 +445,7 @@ def get_portfolio(
         splits_by_symbol=splits,
         to_usd_rates=to_usd_rates,
         dividends_by_symbol=dividends,
+        usd_to_mxn=usd_to_mxn,
     )
 
     sources = {q.get("source") for q in quotes.values()}
@@ -481,7 +484,9 @@ def get_performance(
     splits = market_data.get_splits(asset_symbols)
     dividends = market_data.get_dividends(asset_symbols)
     quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
-    fx_rate = market_data.get_fx_rate(settings.get("display_currency", "USD"))
+    currency = settings.get("display_currency", "USD")
+    fx_rate = market_data.get_fx_rate(currency)
+    usd_to_mxn = fx_rate if currency.upper() == "MXN" else market_data.get_fx_rate("MXN")
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes, dividends))
     result = portfolio_engine.compute_performance_series(
         transactions=txs,
@@ -496,7 +501,8 @@ def get_performance(
     )
     return {
         **result,
-        "display_currency": settings.get("display_currency", "USD"),
+        "display_currency": currency,
+        "usd_to_mxn": round(usd_to_mxn, 4),
         "benchmarks_requested": bench_list,
     }
 
