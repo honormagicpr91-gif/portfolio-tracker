@@ -155,11 +155,12 @@ def _send_ntfy_push(topic: str, title: str, message: str) -> bool:
     clean = (topic or "").strip()
     if not clean or not _NTFY_TOPIC_RE.match(clean):
         return False
+    safe_title = (title or "Alerta").encode("ascii", "ignore").decode("ascii").strip() or "Alerta"
     try:
         resp = httpx.post(
             f"https://ntfy.sh/{clean}",
             content=message.encode("utf-8"),
-            headers={"Title": title, "Priority": "high", "Tags": "bell,chart_with_upwards_trend"},
+            headers={"Title": safe_title, "Priority": "high", "Tags": "bell,chart_with_upwards_trend"},
             timeout=5.0,
         )
         return 200 <= resp.status_code < 300
@@ -628,7 +629,7 @@ def test_alert_push(user: dict[str, Any] = Depends(require_user)) -> dict[str, A
         )
     ok = _send_ntfy_push(
         topic,
-        title="Prueba de alerta · Portafolio",
+        title="Prueba de alerta - Portafolio",
         message="Las notificaciones al celular están conectadas y funcionando correctamente.",
     )
     if not ok:
