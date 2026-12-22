@@ -60,6 +60,15 @@ interface LotPerformance {
   unitPriceDisplay: number
 }
 
+interface SellPerformance {
+  tx: Transaction
+  costRemovedDisplay: number
+  proceedsDisplay: number
+  realizedDisplay: number
+  realizedPct: number
+  unitPriceDisplay: number
+}
+
 interface Props {
   symbol: string
   initialName?: string
@@ -354,8 +363,8 @@ export const AssetDetailModal: React.FC<Props> = ({
       ? ((liveQuotePrice - quotePrevClose) / quotePrevClose) * 100
       : last?.asset_pct ?? 0)
 
-  // Compute per-purchase (BUY lot) performance cleanly in USD and display currency
-  const { lotPerformances, lotMap, bestBuyId, maxAbsLotPct } = useMemo(() => {
+  // Compute per-purchase (BUY lot) and per-sale (SELL realized) performance cleanly in USD and display currency
+  const { lotPerformances, lotMap, sellMap, bestBuyId, maxAbsLotPct } = useMemo(() => {
     const rawQuoteUsd = detail?.quote?.price
     const fxRate =
       position && rawQuoteUsd && rawQuoteUsd > 0 ? position.current_price / rawQuoteUsd : 1
@@ -366,43 +375,78 @@ export const AssetDetailModal: React.FC<Props> = ({
           ? liveQuotePrice / fxRate
           : 0
 
-    const buys = (detail?.transactions ?? []).filter((t) => t.type === 'BUY' && t.shares > 0)
+    const txsChrono = [...(detail?.transactions ?? [])].sort(
+      (a, b) => a.date.localeCompare(b.date) || a.id - b.id
+    )
     const lots: LotPerformance[] = []
-    const map = new Map<number, LotPerformance>()
+    const buyMap = new Map<number, LotPerformance>()
+    const sMap = new Map<number, SellPerformance>()
 
     let bestId: number | null = null
     let bestPct = -Infinity
     let maxAbs = 10
 
-    for (const tx of buys) {
-      const investedUsd = tx.shares * tx.price + (tx.fee || 0)
-      const currentValUsd = tx.shares * currentUsd
-      const pnlUsd = currentValUsd - investedUsd
-      const pnlPct = investedUsd > 1e-9 ? (pnlUsd / investedUsd) * 100 : 0
+    let runningShares = 0
+    let runningCostUsd = 0
 
-      const lot: LotPerformance = {
-        tx,
-        investedDisplay: investedUsd * fxRate,
-        currentValDisplay: currentValUsd * fxRate,
-        pnlDisplay: pnlUsd * fxRate,
-        pnlPct,
-        unitPriceDisplay: tx.price * fxRate,
-      }
-      lots.push(lot)
-      map.set(tx.id, lot)
+    for (const tx of txsChrono) {
+      if (tx.type === 'BUY' && tx.shares > 0) {
+        const investedUsd = tx.shares * tx.price + (tx.fee || 0)
+        runningShares += tx.shares
+        runningCostUsd += investedUsd
 
-      if (pnlPct > bestPct) {
-        bestPct = pnlPct
-        bestId = tx.id
-      }
-      if (Math.abs(pnlPct) > maxAbs) {
-        maxAbs = Math.abs(pnlPct)
+        const currentValUsd = tx.shares * currentUsd
+        const pnlUsd = currentValUsd - investedUsd
+        const pnlPct = investedUsd > 1e-9 ? (pnlUsd / investedUsd) * 100 : 0
+
+        const lot: LotPerformance = {
+          tx,
+          investedDisplay: investedUsd * fxRate,
+          currentValDisplay: currentValUsd * fxRate,
+          pnlDisplay: pnlUsd * fxRate,
+          pnlPct,
+          unitPriceDisplay: tx.price * fxRate,
+        }
+        lots.push(lot)
+        buyMap.set(tx.id, lot)
+
+        if (pnlPct > bestPct) {
+          bestPct = pnlPct
+          bestId = tx.id
+        }
+        if (Math.abs(pnlPct) > maxAbs) {
+          maxAbs = Math.abs(pnlPct)
+        }
+      } else if (tx.type === 'SELL' && tx.shares > 0) {
+        const sellShares = runningShares > 0 ? Math.min(tx.shares, runningShares) : 0
+        const avgCostUsd = runningShares > 0 ? runningCostUsd / runningShares : 0
+        const costRemovedUsd = sellShares * avgCostUsd
+        const proceedsUsd = tx.shares * tx.price - (tx.fee || 0)
+        const realizedUsd = proceedsUsd - costRemovedUsd
+        const realizedPct = costRemovedUsd > 1e-9 ? (realizedUsd / costRemovedUsd) * 100 : 0
+
+        runningShares = Math.max(0, runningShares - sellShares)
+        runningCostUsd = Math.max(0, runningCostUsd - costRemovedUsd)
+
+        sMap.set(tx.id, {
+          tx,
+          costRemovedDisplay: costRemovedUsd * fxRate,
+          proceedsDisplay: proceedsUsd * fxRate,
+          realizedDisplay: realizedUsd * fxRate,
+          realizedPct,
+          unitPriceDisplay: tx.price * fxRate,
+        })
+
+        if (Math.abs(realizedPct) > maxAbs) {
+          maxAbs = Math.abs(realizedPct)
+        }
       }
     }
 
     return {
       lotPerformances: lots,
-      lotMap: map,
+      lotMap: buyMap,
+      sellMap: sMap,
       bestBuyId: lots.length >= 2 ? bestId : null,
       maxAbsLotPct: maxAbs,
     }
@@ -998,8 +1042,8 @@ export const AssetDetailModal: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Classic Robinhood "Your Position" Box (only if owned) */}
-        {position && (
+        {/* Classic Robinhood "Your Position" Box (open or closed) */}
+        {position && position.shares > 1e-6 && (
           <div className="mt-6 rounded-md border border-[#26292e] bg-[#121417] p-4 sm:p-5">
             <div className="text-[14px] font-bold text-white">Tu posición en {position.symbol}</div>
             <div className="mt-3.5 grid grid-cols-2 gap-4 sm:grid-cols-4 tabular-nums">
@@ -1038,6 +1082,58 @@ export const AssetDetailModal: React.FC<Props> = ({
                 >
                   {formatPct(position.unrealized_pct)}
                 </div>
+                {Math.abs(position.realized_pnl) > 0.005 && (
+                  <div className="mt-0.5 text-[11px] text-[#8c939a]">
+                    Realizada:{' '}
+                    <span
+                      style={{ color: position.realized_pnl >= 0 ? '#00C805' : '#FF5000' }}
+                    >
+                      {formatSignedCurrency(position.realized_pnl, currency)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {position && position.shares <= 1e-6 && (
+          <div className="mt-6 rounded-md border border-[#26292e] bg-[#121417] p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[14px] font-bold text-white">
+                Posición cerrada en {position.symbol}
+              </div>
+              <span className="rounded bg-[#1e2125] px-2 py-0.5 text-[10px] font-semibold uppercase text-[#8c939a]">
+                Cerrada · 0 tít.
+              </span>
+            </div>
+            <div className="mt-3.5 grid grid-cols-2 gap-4 sm:grid-cols-3 tabular-nums">
+              <div>
+                <div className="text-xs text-[#8c939a]">Ganancia realizada</div>
+                <div
+                  className="mt-1 text-base font-bold"
+                  style={{ color: position.realized_pnl >= 0 ? '#00C805' : '#FF5000' }}
+                >
+                  {formatSignedCurrency(position.realized_pnl, currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-[#8c939a]">Dividendos cobrados</div>
+                <div className="mt-1 text-base font-bold text-[#00C805]">
+                  +{formatCurrency(position.dividends, currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-[#8c939a]">Retorno total cerrado</div>
+                <div
+                  className="mt-1 text-base font-bold"
+                  style={{
+                    color:
+                      position.realized_pnl + position.dividends >= 0 ? '#00C805' : '#FF5000',
+                  }}
+                >
+                  {formatSignedCurrency(position.realized_pnl + position.dividends, currency)}
+                </div>
               </div>
             </div>
           </div>
@@ -1065,11 +1161,15 @@ export const AssetDetailModal: React.FC<Props> = ({
                 const isBuy = tx.type === 'BUY'
                 const isSell = tx.type === 'SELL'
                 const lot = isBuy ? lotMap.get(tx.id) : undefined
+                const sell = isSell ? sellMap.get(tx.id) : undefined
+                const perfPnl = lot ? lot.pnlDisplay : sell ? sell.realizedDisplay : null
+                const perfPct = lot ? lot.pnlPct : sell ? sell.realizedPct : null
                 const isSelected = selectedTxId === tx.id
                 const isBest = bestBuyId === tx.id
-                const barWidth = lot
-                  ? Math.min(100, Math.max(8, (Math.abs(lot.pnlPct) / maxAbsLotPct) * 100))
-                  : 0
+                const barWidth =
+                  perfPct !== null
+                    ? Math.min(100, Math.max(8, (Math.abs(perfPct) / maxAbsLotPct) * 100))
+                    : 0
 
                 return (
                   <button
@@ -1100,48 +1200,59 @@ export const AssetDetailModal: React.FC<Props> = ({
                               Mejor entrada
                             </span>
                           )}
+                          {sell && (
+                            <span className="rounded bg-[#1e2125] px-1.5 py-0.5 text-[10px] font-semibold text-[#9ba3ab]">
+                              Realizada
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 text-xs text-[#d4d8dd] tabular-nums">
                           {tx.shares > 0
                             ? `${formatShares(tx.shares)} tít. @ ${formatCurrency(
-                                lot ? lot.unitPriceDisplay : tx.price,
+                                lot ? lot.unitPriceDisplay : sell ? sell.unitPriceDisplay : tx.price,
                                 currency
                               )}`
                             : formatCurrency(tx.price, currency)}
                         </div>
                       </div>
 
-                      {lot && (
+                      {perfPnl !== null && perfPct !== null && (
                         <div className="shrink-0 text-right tabular-nums">
                           <div
                             className="text-sm font-bold"
-                            style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                            style={{ color: perfPnl >= 0 ? '#00C805' : '#FF5000' }}
                           >
-                            {formatPct(lot.pnlPct)}
+                            {formatPct(perfPct)}
                           </div>
                           <div
                             className="text-[11px] font-semibold"
-                            style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                            style={{ color: perfPnl >= 0 ? '#00C805' : '#FF5000' }}
                           >
-                            {formatSignedCurrency(lot.pnlDisplay, currency)}
+                            {formatSignedCurrency(perfPnl, currency)}
                           </div>
                         </div>
                       )}
                     </div>
 
-                    {lot && (
+                    {(lot || sell) && (
                       <div className="mt-2.5 border-t border-[#1e2125] pt-2">
                         <div className="flex items-center justify-between text-[11px] text-[#8c939a] tabular-nums">
                           <span>
-                            Invertido:{' '}
+                            {lot ? 'Invertido:' : 'Costo:'}{' '}
                             <strong className="text-[#d4d8dd]">
-                              {formatCurrency(lot.investedDisplay, currency)}
+                              {formatCurrency(
+                                lot ? lot.investedDisplay : sell!.costRemovedDisplay,
+                                currency
+                              )}
                             </strong>
                           </span>
                           <span>
-                            Hoy:{' '}
+                            {lot ? 'Hoy:' : 'Venta:'}{' '}
                             <strong className="text-white">
-                              {formatCurrency(lot.currentValDisplay, currency)}
+                              {formatCurrency(
+                                lot ? lot.currentValDisplay : sell!.proceedsDisplay,
+                                currency
+                              )}
                             </strong>
                           </span>
                         </div>
@@ -1150,7 +1261,7 @@ export const AssetDetailModal: React.FC<Props> = ({
                             className="h-full rounded-full"
                             style={{
                               width: `${barWidth}%`,
-                              backgroundColor: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000',
+                              backgroundColor: (perfPnl ?? 0) >= 0 ? '#00C805' : '#FF5000',
                             }}
                           />
                         </div>
@@ -1169,9 +1280,9 @@ export const AssetDetailModal: React.FC<Props> = ({
                     <th className="pb-2.5 font-semibold">Fecha</th>
                     <th className="pb-2.5 font-semibold">Tipo</th>
                     <th className="pb-2.5 text-right font-semibold">Títulos</th>
-                    <th className="pb-2.5 text-right font-semibold">Entrada</th>
-                    <th className="pb-2.5 text-right font-semibold">Invertido</th>
-                    <th className="pb-2.5 text-right font-semibold">Valor hoy</th>
+                    <th className="pb-2.5 text-right font-semibold">Precio</th>
+                    <th className="pb-2.5 text-right font-semibold">Invertido / Costo</th>
+                    <th className="pb-2.5 text-right font-semibold">Hoy / Venta</th>
                     <th className="pb-2.5 text-right font-semibold">Rendimiento</th>
                   </tr>
                 </thead>
@@ -1180,11 +1291,15 @@ export const AssetDetailModal: React.FC<Props> = ({
                     const isBuy = tx.type === 'BUY'
                     const isSell = tx.type === 'SELL'
                     const lot = isBuy ? lotMap.get(tx.id) : undefined
+                    const sell = isSell ? sellMap.get(tx.id) : undefined
+                    const perfPnl = lot ? lot.pnlDisplay : sell ? sell.realizedDisplay : null
+                    const perfPct = lot ? lot.pnlPct : sell ? sell.realizedPct : null
                     const isSelected = selectedTxId === tx.id
                     const isBest = bestBuyId === tx.id
-                    const barWidth = lot
-                      ? Math.min(100, Math.max(8, (Math.abs(lot.pnlPct) / maxAbsLotPct) * 100))
-                      : 0
+                    const barWidth =
+                      perfPct !== null
+                        ? Math.min(100, Math.max(8, (Math.abs(perfPct) / maxAbsLotPct) * 100))
+                        : 0
 
                     return (
                       <tr
@@ -1222,37 +1337,51 @@ export const AssetDetailModal: React.FC<Props> = ({
                                 Mejor
                               </span>
                             )}
+                            {sell && (
+                              <span className="rounded bg-[#1e2125] px-1.5 py-0.5 text-[10px] font-semibold text-[#9ba3ab]">
+                                Realizada
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 text-right text-[#d4d8dd] tabular-nums">
                           {tx.shares > 0 ? formatShares(tx.shares) : '—'}
                         </td>
                         <td className="py-3 text-right font-medium text-white tabular-nums">
-                          {formatCurrency(lot ? lot.unitPriceDisplay : tx.price, currency)}
+                          {formatCurrency(
+                            lot ? lot.unitPriceDisplay : sell ? sell.unitPriceDisplay : tx.price,
+                            currency
+                          )}
                         </td>
                         <td className="py-3 text-right text-[#9ba3ab] tabular-nums">
-                          {lot ? formatCurrency(lot.investedDisplay, currency) : '—'}
+                          {lot
+                            ? formatCurrency(lot.investedDisplay, currency)
+                            : sell
+                              ? formatCurrency(sell.costRemovedDisplay, currency)
+                              : '—'}
                         </td>
                         <td className="py-3 text-right font-semibold text-white tabular-nums">
-                          {lot ? formatCurrency(lot.currentValDisplay, currency) : '—'}
+                          {lot
+                            ? formatCurrency(lot.currentValDisplay, currency)
+                            : sell
+                              ? formatCurrency(sell.proceedsDisplay, currency)
+                              : '—'}
                         </td>
                         <td className="py-3 text-right tabular-nums">
-                          {lot ? (
+                          {perfPnl !== null && perfPct !== null ? (
                             <div className="inline-flex flex-col items-end">
                               <span
                                 className="font-bold"
-                                style={{ color: lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000' }}
+                                style={{ color: perfPnl >= 0 ? '#00C805' : '#FF5000' }}
                               >
-                                {formatSignedCurrency(lot.pnlDisplay, currency)} (
-                                {formatPct(lot.pnlPct)})
+                                {formatSignedCurrency(perfPnl, currency)} ({formatPct(perfPct)})
                               </span>
                               <div className="mt-1 h-1 w-20 overflow-hidden rounded-full bg-[#26292e]">
                                 <div
                                   className="h-full rounded-full"
                                   style={{
                                     width: `${barWidth}%`,
-                                    backgroundColor:
-                                      lot.pnlDisplay >= 0 ? '#00C805' : '#FF5000',
+                                    backgroundColor: perfPnl >= 0 ? '#00C805' : '#FF5000',
                                   }}
                                 />
                               </div>

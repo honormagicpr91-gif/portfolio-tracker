@@ -5,13 +5,20 @@ import { CompanyLogo } from './CompanyLogo'
 
 interface Props {
   positions: Position[]
+  closedPositions?: Position[]
   currency: string
   onSelectSymbol: (symbol: string) => void
 }
 
-export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectSymbol }) => {
+export const PositionsTable: React.FC<Props> = ({
+  positions,
+  closedPositions = [],
+  currency,
+  onSelectSymbol,
+}) => {
   const prevPriceRef = useRef<Record<string, number>>({})
   const [rowFlashes, setRowFlashes] = useState<Record<string, { dir: 'up' | 'down'; seq: number }>>({})
+  const [viewMode, setViewMode] = useState<'open' | 'closed'>('open')
 
   useEffect(() => {
     const changed: Record<string, { dir: 'up' | 'down'; seq: number }> = {}
@@ -42,23 +49,205 @@ export const PositionsTable: React.FC<Props> = ({ positions, currency, onSelectS
     }
   }, [positions])
 
+  const activeClosed = viewMode === 'closed' && closedPositions.length > 0
+  const sortedClosed = [...closedPositions].sort(
+    (a, b) => b.realized_pnl + b.dividends - (a.realized_pnl + a.dividends)
+  )
+  const closedRealizedSum = closedPositions.reduce((acc, p) => acc + p.realized_pnl, 0)
+  const closedDivSum = closedPositions.reduce((acc, p) => acc + p.dividends, 0)
+
   return (
     <section className="min-w-0">
-      <div className="flex items-baseline justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-[19px] font-bold tracking-tight text-white sm:text-[20px]">
-            Tus Posiciones
+            {activeClosed ? 'Posiciones Cerradas' : 'Tus Posiciones'}
           </h2>
           <p className="mt-0.5 text-xs text-[#8c939a]">
-            Toca cualquier acción para ver su gráfica y puntos de compra/venta
+            {activeClosed
+              ? 'Ganancia o pérdida realizada en acciones que ya vendiste por completo'
+              : 'Toca cualquier acción para ver su gráfica y puntos de compra/venta'}
           </p>
         </div>
-        <span className="shrink-0 text-xs font-medium text-[#8c939a] tabular-nums">
-          {positions.length} {positions.length === 1 ? 'activo' : 'activos'}
-        </span>
+
+        <div className="flex items-center gap-2">
+          {closedPositions.length > 0 && (
+            <div className="inline-flex rounded-full border border-[#26292e] bg-[#121417] p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setViewMode('open')}
+                className={`rounded-full px-3 py-1 transition ${
+                  !activeClosed ? 'bg-[#26292e] text-white' : 'text-[#8c939a] hover:text-white'
+                }`}
+              >
+                Abiertas ({positions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('closed')}
+                className={`rounded-full px-3 py-1 transition ${
+                  activeClosed ? 'bg-[#26292e] text-white' : 'text-[#8c939a] hover:text-white'
+                }`}
+              >
+                Cerradas ({closedPositions.length})
+              </button>
+            </div>
+          )}
+          {closedPositions.length === 0 && (
+            <span className="shrink-0 text-xs font-medium text-[#8c939a] tabular-nums">
+              {positions.length} {positions.length === 1 ? 'activo' : 'activos'}
+            </span>
+          )}
+        </div>
       </div>
 
-      {positions.length === 0 ? (
+      {activeClosed ? (
+        <>
+          <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-[#26292e] bg-[#121417] p-3 text-xs tabular-nums sm:p-4">
+            <div>
+              <div className="text-[#8c939a]">Ganancia realizada</div>
+              <div
+                className="mt-0.5 text-sm font-bold sm:text-base"
+                style={{ color: closedRealizedSum >= 0 ? '#00C805' : '#FF5000' }}
+              >
+                {formatSignedCurrency(closedRealizedSum, currency)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#8c939a]">Dividendos cerradas</div>
+              <div className="mt-0.5 text-sm font-bold text-[#00C805] sm:text-base">
+                +{formatCurrency(closedDivSum, currency)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#8c939a]">Total c/ dividendos</div>
+              <div
+                className="mt-0.5 text-sm font-bold sm:text-base"
+                style={{
+                  color: closedRealizedSum + closedDivSum >= 0 ? '#00C805' : '#FF5000',
+                }}
+              >
+                {formatSignedCurrency(closedRealizedSum + closedDivSum, currency)}
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Closed List (< md) */}
+          <div className="mt-3 divide-y divide-[#1e2125] border-t border-[#26292e] md:hidden">
+            {sortedClosed.map((pos) => {
+              const totalWithDiv = pos.realized_pnl + pos.dividends
+              const isUp = pos.realized_pnl >= 0
+              const isTotalUp = totalWithDiv >= 0
+              return (
+                <button
+                  key={pos.symbol}
+                  type="button"
+                  onClick={() => onSelectSymbol(pos.symbol)}
+                  className="flex w-full items-center justify-between gap-3 rounded-md px-1 py-3.5 text-left active:bg-[#121417]"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <CompanyLogo symbol={pos.symbol} domain={pos.website_domain} size={28} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-bold text-white">{pos.symbol}</span>
+                        <span className="rounded bg-[#1e2125] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#8c939a]">
+                          Cerrada
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-xs text-[#8c939a]">{pos.name}</div>
+                      {pos.dividends > 0 && (
+                        <div className="mt-1 text-[11px] text-[#00C805] tabular-nums">
+                          Div: +{formatCurrency(pos.dividends, currency)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div
+                      className="text-[14px] font-bold"
+                      style={{ color: isUp ? '#00C805' : '#FF5000' }}
+                    >
+                      {formatSignedCurrency(pos.realized_pnl, currency)}
+                    </div>
+                    {pos.dividends > 0 && (
+                      <div
+                        className="mt-0.5 text-[11px] font-semibold"
+                        style={{ color: isTotalUp ? '#00C805' : '#FF5000' }}
+                      >
+                        Total: {formatSignedCurrency(totalWithDiv, currency)}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Desktop Closed Table (>= md) */}
+          <div className="mt-4 hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#26292e] text-[11px] font-semibold uppercase tracking-wider text-[#8c939a]">
+                  <th className="pb-3">Nombre</th>
+                  <th className="pb-3 text-right">Precio actual</th>
+                  <th className="pb-3 text-right">Dividendos</th>
+                  <th className="pb-3 text-right">Ganancia realizada</th>
+                  <th className="pb-3 text-right">Total c/ div.</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e2125]">
+                {sortedClosed.map((pos) => {
+                  const totalWithDiv = pos.realized_pnl + pos.dividends
+                  const isUp = pos.realized_pnl >= 0
+                  const isTotalUp = totalWithDiv >= 0
+                  return (
+                    <tr
+                      key={pos.symbol}
+                      onClick={() => onSelectSymbol(pos.symbol)}
+                      className="cursor-pointer transition hover:bg-[#121417]"
+                    >
+                      <td className="py-4 pr-3">
+                        <div className="flex items-center gap-2.5">
+                          <CompanyLogo symbol={pos.symbol} domain={pos.website_domain} size={28} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-white">{pos.symbol}</span>
+                              <span className="rounded bg-[#1e2125] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#8c939a]">
+                                Cerrada
+                              </span>
+                            </div>
+                            <div className="max-w-[220px] truncate text-xs text-[#8c939a]">
+                              {pos.name}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-4 text-right font-medium text-[#d4d8dd] tabular-nums">
+                        {pos.price_available ? formatCurrency(pos.current_price, currency) : '—'}
+                      </td>
+                      <td className="py-4 text-right font-medium text-[#00C805] tabular-nums">
+                        {pos.dividends > 0 ? `+${formatCurrency(pos.dividends, currency)}` : '—'}
+                      </td>
+                      <td
+                        className="py-4 text-right font-semibold tabular-nums"
+                        style={{ color: isUp ? '#00C805' : '#FF5000' }}
+                      >
+                        {formatSignedCurrency(pos.realized_pnl, currency)}
+                      </td>
+                      <td
+                        className="py-4 text-right font-bold tabular-nums"
+                        style={{ color: isTotalUp ? '#00C805' : '#FF5000' }}
+                      >
+                        {formatSignedCurrency(totalWithDiv, currency)}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : positions.length === 0 ? (
         <div className="py-12 text-center text-sm text-[#8c939a]">
           Aún no tienes posiciones abiertas. Registra una compra para comenzar.
         </div>

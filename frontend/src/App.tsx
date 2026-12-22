@@ -493,9 +493,11 @@ export default function App() {
   const selectedPositionObj = useMemo(
     () =>
       selectedAsset
-        ? positions.find((p) => p.symbol === selectedAsset.symbol) ?? null
+        ? positions.find((p) => p.symbol === selectedAsset.symbol) ??
+          (portfolio?.closed_positions ?? []).find((p) => p.symbol === selectedAsset.symbol) ??
+          null
         : null,
-    [selectedAsset, positions]
+    [selectedAsset, positions, portfolio?.closed_positions]
   )
 
   // Signature Robinhood dynamic accent: #00C805 (green) vs #FF5000 (red-orange)
@@ -1347,6 +1349,7 @@ export default function App() {
                 {/* Full-Width Positions List / Table */}
                 <PositionsTable
                   positions={positions}
+                  closedPositions={portfolio?.closed_positions ?? []}
                   currency={currency}
                   onSelectSymbol={handleSelectSymbol}
                 />
@@ -1356,6 +1359,7 @@ export default function App() {
             {tab === 'positions' && (
               <PositionsTable
                 positions={positions}
+                closedPositions={portfolio?.closed_positions ?? []}
                 currency={currency}
                 onSelectSymbol={handleSelectSymbol}
               />
