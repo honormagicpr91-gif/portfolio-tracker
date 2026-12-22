@@ -33,6 +33,7 @@ import { PositionsTable } from './components/PositionsTable'
 import { SettingsModal } from './components/SettingsModal'
 import { TransactionModal, TransactionsPanel } from './components/TransactionsPanel'
 import { WorldExposureMap } from './components/WorldExposureMap'
+import { SectorExposureCard } from './components/SectorExposureCard'
 import type {
   AnalyticsResponse,
   AuthStatusResponse,
@@ -1346,12 +1347,10 @@ export default function App() {
                   onSelectSymbol={handleSelectSymbol}
                 />
 
-                {/* Full-Width Positions List / Table */}
-                <PositionsTable
+                {/* Interactive Sector, Industry & Thematic Exposure */}
+                <SectorExposureCard
                   positions={positions}
-                  closedPositions={portfolio?.closed_positions ?? []}
                   currency={currency}
-                  portfolioId={activePortfolioId}
                   onSelectSymbol={handleSelectSymbol}
                 />
               </div>

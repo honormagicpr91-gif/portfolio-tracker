@@ -462,6 +462,7 @@ def compute_portfolio_state(
             "symbol": sym,
             "name": quote.get("name", sym),
             "sector": quote.get("sector", "Desconocido"),
+            "industry": quote.get("industry", ""),
             "country": quote.get("country", ""),
             "website_domain": quote.get("website_domain", ""),
             "quote_type": quote.get("quote_type", "EQUITY"),

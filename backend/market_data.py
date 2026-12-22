@@ -280,6 +280,7 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
             "name": v8.get("shortName") or v8.get("longName") or known[0],
             "country": known[1],
             "sector": known[2],
+            "industry": "",
             "website_domain": known[3],
             "quote_type": str(v8.get("instrumentType") or known[4]).upper(),
             "currency": str(v8.get("currency") or "USD"),
@@ -295,10 +296,11 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
     name = str(v8.get("shortName") or v8.get("longName") or symbol)
     country = _infer_country_from_exchange(symbol, exchange, currency, quote_type)
     sector = quote_type if quote_type == "ETF" else "Otros"
+    industry = ""
     domain = ""
 
-    # Only call yf.Ticker.info when we still lack country or real company name (keeps Render fast!)
-    if not country or name == symbol:
+    # Only call yf.Ticker.info when we lack country, company name, or equity sector/industry
+    if not country or name == symbol or (quote_type == "EQUITY" and sector in {"", "Otros"}):
         try:
             info = yf.Ticker(symbol).info or {}
             if info:
@@ -306,6 +308,7 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
                 currency = str(info.get("currency") or currency)
                 name = info.get("shortName") or info.get("longName") or name
                 sector = info.get("sector") or quote_type or sector
+                industry = str(info.get("industry") or "").strip()
                 country = str(info.get("country") or country).strip()
                 domain = _extract_domain(info.get("website"))
                 if not country:
@@ -316,6 +319,7 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
     meta = {
         "name": name,
         "sector": sector,
+        "industry": industry,
         "currency": currency,
         "market_state": "REGULAR",
         "country": country,
@@ -1239,21 +1243,13 @@ def _coerce_finite_float(val: Any) -> float | None:
 
 
 def _fetch_one_earnings(sym: str) -> dict[str, Any]:
-    empty: dict[str, Any] = {
-        "symbol": sym,
-        "earnings_date": None,
-        "earnings_date_end": None,
-        "days_until": None,
-        "eps_estimate": None,
-        "revenue_estimate": None,
-        "ex_dividend_date": None,
-    }
+    ticker = yf.Ticker(sym)
     try:
-        cal = yf.Ticker(sym).calendar
+        cal = ticker.calendar
     except Exception:
         cal = {}
-    if not isinstance(cal, dict) or not cal:
-        return empty
+    if not isinstance(cal, dict):
+        cal = {}
 
     raw_dates = cal.get("Earnings Date")
     if raw_dates is None:
@@ -1265,6 +1261,28 @@ def _fetch_one_earnings(sym: str) -> dict[str, Any]:
 
     parsed_dates = [d for d in (_coerce_date(item) for item in raw_list) if d is not None]
     today = datetime.now(timezone.utc).date()
+    ex_div = _coerce_date(cal.get("Ex-Dividend Date"))
+    eps_est = _coerce_finite_float(cal.get("Earnings Average"))
+    rev_est = _coerce_finite_float(cal.get("Revenue Average"))
+
+    # Fallback to ticker.info timestamps if calendar endpoint is blocked or empty
+    if not parsed_dates:
+        try:
+            info = ticker.info or {}
+            for key in ("earningsTimestampStart", "earningsTimestamp"):
+                ts_val = info.get(key)
+                if isinstance(ts_val, (int, float)) and ts_val > 0:
+                    dt = datetime.fromtimestamp(float(ts_val), tz=timezone.utc).date()
+                    if (dt - today).days >= -7:
+                        parsed_dates.append(dt)
+                        break
+            if ex_div is None:
+                ex_ts = info.get("exDividendDate")
+                if isinstance(ex_ts, (int, float)) and ex_ts > 0:
+                    ex_div = datetime.fromtimestamp(float(ex_ts), tz=timezone.utc).date()
+        except Exception:
+            pass
+
     earnings_date = parsed_dates[0].isoformat() if parsed_dates else None
     earnings_date_end = (
         parsed_dates[1].isoformat()
@@ -1272,15 +1290,14 @@ def _fetch_one_earnings(sym: str) -> dict[str, Any]:
         else None
     )
     days_until = (parsed_dates[0] - today).days if parsed_dates else None
-    ex_div = _coerce_date(cal.get("Ex-Dividend Date"))
 
     return {
         "symbol": sym,
         "earnings_date": earnings_date,
         "earnings_date_end": earnings_date_end,
         "days_until": days_until,
-        "eps_estimate": _coerce_finite_float(cal.get("Earnings Average")),
-        "revenue_estimate": _coerce_finite_float(cal.get("Revenue Average")),
+        "eps_estimate": eps_est,
+        "revenue_estimate": rev_est,
         "ex_dividend_date": ex_div.isoformat() if ex_div else None,
     }
 
@@ -1310,7 +1327,9 @@ def get_earnings_calendar(symbols: list[str]) -> dict[str, dict[str, Any]]:
         with _CACHE_LOCK:
             for item in fetched:
                 sym = item["symbol"]
-                _EARNINGS_CACHE[sym] = (ts_now, item)
+                has_data = bool(item.get("earnings_date") or item.get("ex_dividend_date"))
+                ttl_offset = 0.0 if has_data else (EARNINGS_TTL_SEC - 120.0)
+                _EARNINGS_CACHE[sym] = (ts_now - ttl_offset, item)
                 out[sym] = item
 
     return out

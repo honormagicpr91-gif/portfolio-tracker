@@ -38,6 +38,7 @@ export interface Position {
   symbol: string
   name: string
   sector: string
+  industry?: string
   country?: string
   website_domain?: string
   quote_type?: string
