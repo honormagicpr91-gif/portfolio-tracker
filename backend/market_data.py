@@ -21,6 +21,7 @@ _HISTORY_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _DAILY_HISTORY_CACHE: dict[str, tuple[float, date, list[dict[str, Any]]]] = {}
 _SPLITS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _DIVIDENDS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_EARNINGS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _PROXY_CACHE: dict[str, str | None] = {}
 _FX_CACHE: dict[str, tuple[float, float]] = {}
 
@@ -29,6 +30,7 @@ DAILY_HISTORY_TTL_SEC = 900.0
 META_TTL_SEC = 3600.0 * 24
 SPLITS_TTL_SEC = 3600.0 * 12
 DIVIDENDS_TTL_SEC = 3600.0 * 12
+EARNINGS_TTL_SEC = 3600.0 * 6
 FX_TTL_SEC = 300.0
 
 _YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -1211,3 +1213,104 @@ def search_tickers(query: str) -> list[dict[str, str]]:
         return results
     except Exception:
         return []
+
+
+def _coerce_date(val: Any) -> date | None:
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str) and len(val) >= 10:
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _coerce_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _fetch_one_earnings(sym: str) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "symbol": sym,
+        "earnings_date": None,
+        "earnings_date_end": None,
+        "days_until": None,
+        "eps_estimate": None,
+        "revenue_estimate": None,
+        "ex_dividend_date": None,
+    }
+    try:
+        cal = yf.Ticker(sym).calendar
+    except Exception:
+        cal = {}
+    if not isinstance(cal, dict) or not cal:
+        return empty
+
+    raw_dates = cal.get("Earnings Date")
+    if raw_dates is None:
+        raw_list: list[Any] = []
+    elif isinstance(raw_dates, (list, tuple)):
+        raw_list = list(raw_dates)
+    else:
+        raw_list = [raw_dates]
+
+    parsed_dates = [d for d in (_coerce_date(item) for item in raw_list) if d is not None]
+    today = datetime.now(timezone.utc).date()
+    earnings_date = parsed_dates[0].isoformat() if parsed_dates else None
+    earnings_date_end = (
+        parsed_dates[1].isoformat()
+        if len(parsed_dates) > 1 and parsed_dates[1] != parsed_dates[0]
+        else None
+    )
+    days_until = (parsed_dates[0] - today).days if parsed_dates else None
+    ex_div = _coerce_date(cal.get("Ex-Dividend Date"))
+
+    return {
+        "symbol": sym,
+        "earnings_date": earnings_date,
+        "earnings_date_end": earnings_date_end,
+        "days_until": days_until,
+        "eps_estimate": _coerce_finite_float(cal.get("Earnings Average")),
+        "revenue_estimate": _coerce_finite_float(cal.get("Revenue Average")),
+        "ex_dividend_date": ex_div.isoformat() if ex_div else None,
+    }
+
+
+def get_earnings_calendar(symbols: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch upcoming quarterly earnings dates and consensus estimates for symbols."""
+    clean_syms = sorted({s.upper().strip() for s in symbols if s and s.strip() and s.upper().strip() != "CASH"})
+    if not clean_syms:
+        return {}
+
+    now = time.time()
+    out: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    with _CACHE_LOCK:
+        for sym in clean_syms:
+            cached = _EARNINGS_CACHE.get(sym)
+            if cached and (now - cached[0]) < EARNINGS_TTL_SEC:
+                out[sym] = cached[1]
+            else:
+                missing.append(sym)
+
+    if missing:
+        workers = min(8, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fetched = list(pool.map(_fetch_one_earnings, missing))
+        ts_now = time.time()
+        with _CACHE_LOCK:
+            for item in fetched:
+                sym = item["symbol"]
+                _EARNINGS_CACHE[sym] = (ts_now, item)
+                out[sym] = item
+
+    return out

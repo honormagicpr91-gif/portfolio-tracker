@@ -5,6 +5,7 @@ import type {
   AuthUser,
   BenchmarkItem,
   CompanyProfile,
+  EarningsCalendarResponse,
   ImportPreviewResponse,
   MarketPulseResponse,
   PerformanceResponse,
@@ -111,6 +112,8 @@ export const api = {
     ),
   getAssetProfile: (symbol: string) =>
     request<CompanyProfile>(`/api/asset/${encodeURIComponent(symbol)}/profile`),
+  getEarningsCalendar: (portfolioId?: number | null) =>
+    request<EarningsCalendarResponse>(withPid('/api/earnings-calendar', portfolioId)),
   getTransactions: (portfolioId?: number | null) =>
     request<Transaction[]>(withPid('/api/transactions', portfolioId)),
   createTransaction: (data: TransactionInput, portfolioId?: number | null) =>

@@ -136,6 +136,21 @@ export interface CompanyProfile {
   source: 'curated' | 'ai' | 'fallback' | string
 }
 
+export interface EarningsInfo {
+  symbol: string
+  earnings_date: string | null
+  earnings_date_end: string | null
+  days_until: number | null
+  eps_estimate: number | null
+  revenue_estimate: number | null
+  ex_dividend_date: string | null
+}
+
+export interface EarningsCalendarResponse {
+  items: EarningsInfo[]
+  count: number
+}
+
 export interface AssetDetailResponse {
   symbol: string
   benchmark: string
@@ -159,6 +174,7 @@ export interface AssetDetailResponse {
   }>
   transactions: Transaction[]
   splits_applied?: SplitEvent[]
+  earnings?: EarningsInfo | null
 }
 
 export interface BenchmarkItem {

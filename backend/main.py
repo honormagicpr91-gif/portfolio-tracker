@@ -727,6 +727,7 @@ def get_asset_detail(
         "series": series,
         "transactions": normalized_txs,
         "splits_applied": applied_splits.get(clean_sym, []),
+        "earnings": market_data.get_earnings_calendar([clean_sym]).get(clean_sym),
     }
 
 
@@ -743,6 +744,32 @@ def get_asset_profile(
     )
     quote_meta = quotes.get(clean_sym, {})
     return company_profiles.get_or_generate_profile(clean_sym, quote_meta)
+
+
+@app.get("/api/earnings-calendar")
+def get_earnings_calendar(
+    portfolio_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = user["id"]
+    try:
+        txs = db.list_transactions(user_id=uid, portfolio_id=portfolio_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    open_symbols = portfolio_engine.get_open_symbols(txs)
+    earnings_map = market_data.get_earnings_calendar(open_symbols)
+    items = [earnings_map[sym] for sym in open_symbols if sym in earnings_map]
+    items.sort(
+        key=lambda row: (
+            row.get("earnings_date") is None,
+            row.get("days_until") if row.get("days_until") is not None else 999999,
+            row.get("symbol", ""),
+        )
+    )
+    return {
+        "items": items,
+        "count": len(items),
+    }
 
 
 @app.get("/api/transactions")

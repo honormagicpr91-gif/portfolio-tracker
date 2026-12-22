@@ -1351,6 +1351,7 @@ export default function App() {
                   positions={positions}
                   closedPositions={portfolio?.closed_positions ?? []}
                   currency={currency}
+                  portfolioId={activePortfolioId}
                   onSelectSymbol={handleSelectSymbol}
                 />
               </div>
@@ -1361,6 +1362,7 @@ export default function App() {
                 positions={positions}
                 closedPositions={portfolio?.closed_positions ?? []}
                 currency={currency}
+                portfolioId={activePortfolioId}
                 onSelectSymbol={handleSelectSymbol}
               />
             )}

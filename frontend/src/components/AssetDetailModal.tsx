@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Bell,
   BookOpen,
+  Calendar,
   DollarSign,
   ExternalLink,
   Plus,
@@ -655,6 +656,43 @@ export const AssetDetailModal: React.FC<Props> = ({
                 </span>
               )}
             </div>
+            {detail?.earnings?.earnings_date && (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417] px-3 py-1 text-[11px] text-[#d4d8dd]">
+                <Calendar className="h-3.5 w-3.5 text-[#fbbf24]" />
+                <span className="font-medium text-[#8c939a]">Próximo reporte:</span>
+                <span className="font-semibold text-white">
+                  {new Date(`${detail.earnings.earnings_date}T12:00:00`).toLocaleDateString('es-MX', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                </span>
+                {detail.earnings.days_until !== null && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                      detail.earnings.days_until === 0
+                        ? 'bg-[#00C805]/20 text-[#00C805]'
+                        : detail.earnings.days_until > 0 && detail.earnings.days_until <= 14
+                          ? 'bg-[#f59e0b]/20 text-[#fbbf24]'
+                          : 'bg-[#26292e] text-[#d4d8dd]'
+                    }`}
+                  >
+                    {detail.earnings.days_until === 0
+                      ? 'Hoy'
+                      : detail.earnings.days_until === 1
+                        ? 'Mañana'
+                        : detail.earnings.days_until > 1
+                          ? `En ${detail.earnings.days_until} días`
+                          : `Hace ${Math.abs(detail.earnings.days_until)} días`}
+                  </span>
+                )}
+                {detail.earnings.eps_estimate !== null && (
+                  <span className="text-[#8c939a] tabular-nums">
+                    · Est. EPS ${detail.earnings.eps_estimate.toFixed(2)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <button

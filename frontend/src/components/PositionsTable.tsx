@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
-import type { Position } from '../types'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Calendar } from 'lucide-react'
+import { api } from '../api'
+import type { EarningsInfo, Position } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
 import { CompanyLogo } from './CompanyLogo'
 
@@ -7,18 +9,81 @@ interface Props {
   positions: Position[]
   closedPositions?: Position[]
   currency: string
+  portfolioId?: number | null
   onSelectSymbol: (symbol: string) => void
+}
+
+function formatEarningsDate(isoDate: string): string {
+  const dt = new Date(`${isoDate}T12:00:00`)
+  if (Number.isNaN(dt.getTime())) return isoDate
+  return dt.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+function formatCompactRevenue(val: number): string {
+  if (val >= 1e12) return `$${(val / 1e12).toFixed(2)}T`
+  if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`
+  if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`
+  return `$${val.toFixed(0)}`
 }
 
 export const PositionsTable: React.FC<Props> = ({
   positions,
   closedPositions = [],
   currency,
+  portfolioId,
   onSelectSymbol,
 }) => {
   const prevPriceRef = useRef<Record<string, number>>({})
   const [rowFlashes, setRowFlashes] = useState<Record<string, { dir: 'up' | 'down'; seq: number }>>({})
-  const [viewMode, setViewMode] = useState<'open' | 'closed'>('open')
+  const [viewMode, setViewMode] = useState<'open' | 'closed' | 'earnings'>('open')
+  const [earningsItems, setEarningsItems] = useState<EarningsInfo[]>([])
+  const [earningsLoading, setEarningsLoading] = useState(false)
+  const [earningsError, setEarningsError] = useState<string | null>(null)
+  const loadedEarningsKeyRef = useRef<string | null>(null)
+
+  const positionBySymbol = useMemo(() => {
+    const map = new Map<string, Position>()
+    for (const pos of positions) {
+      map.set(pos.symbol, pos)
+    }
+    return map
+  }, [positions])
+
+  const symbolsSignature = useMemo(
+    () =>
+      positions
+        .map((p) => p.symbol)
+        .sort()
+        .join(','),
+    [positions],
+  )
+
+  useEffect(() => {
+    if (viewMode !== 'earnings') return
+    const cacheKey = `${portfolioId ?? 'default'}::${symbolsSignature}`
+    if (loadedEarningsKeyRef.current === cacheKey) return
+
+    let cancelled = false
+    setEarningsLoading(true)
+    setEarningsError(null)
+    api
+      .getEarningsCalendar(portfolioId)
+      .then((res) => {
+        if (cancelled) return
+        setEarningsItems(res.items || [])
+        loadedEarningsKeyRef.current = cacheKey
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setEarningsError(err instanceof Error ? err.message : 'No se pudo cargar el calendario')
+      })
+      .finally(() => {
+        if (!cancelled) setEarningsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [viewMode, portfolioId, symbolsSignature])
 
   useEffect(() => {
     const changed: Record<string, { dir: 'up' | 'down'; seq: number }> = {}
@@ -50,6 +115,7 @@ export const PositionsTable: React.FC<Props> = ({
   }, [positions])
 
   const activeClosed = viewMode === 'closed' && closedPositions.length > 0
+  const activeEarnings = viewMode === 'earnings'
   const sortedClosed = [...closedPositions].sort(
     (a, b) => b.realized_pnl + b.dividends - (a.realized_pnl + a.dividends)
   )
@@ -61,27 +127,35 @@ export const PositionsTable: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-[19px] font-bold tracking-tight text-white sm:text-[20px]">
-            {activeClosed ? 'Posiciones Cerradas' : 'Tus Posiciones'}
+            {activeEarnings
+              ? 'Calendario de Reportes'
+              : activeClosed
+                ? 'Posiciones Cerradas'
+                : 'Tus Posiciones'}
           </h2>
           <p className="mt-0.5 text-xs text-[#8c939a]">
-            {activeClosed
-              ? 'Ganancia o pérdida realizada en acciones que ya vendiste por completo'
-              : 'Toca cualquier acción para ver su gráfica y puntos de compra/venta'}
+            {activeEarnings
+              ? 'Próximas fechas de resultados trimestrales y estimados de tus activos en cartera'
+              : activeClosed
+                ? 'Ganancia o pérdida realizada en acciones que ya vendiste por completo'
+                : 'Toca cualquier acción para ver su gráfica y puntos de compra/venta'}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          {closedPositions.length > 0 && (
-            <div className="inline-flex rounded-full border border-[#26292e] bg-[#121417] p-0.5 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setViewMode('open')}
-                className={`rounded-full px-3 py-1 transition ${
-                  !activeClosed ? 'bg-[#26292e] text-white' : 'text-[#8c939a] hover:text-white'
-                }`}
-              >
-                Abiertas ({positions.length})
-              </button>
+          <div className="inline-flex rounded-full border border-[#26292e] bg-[#121417] p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setViewMode('open')}
+              className={`rounded-full px-3 py-1 transition ${
+                !activeClosed && !activeEarnings
+                  ? 'bg-[#26292e] text-white'
+                  : 'text-[#8c939a] hover:text-white'
+              }`}
+            >
+              Abiertas ({positions.length})
+            </button>
+            {closedPositions.length > 0 && (
               <button
                 type="button"
                 onClick={() => setViewMode('closed')}
@@ -91,17 +165,117 @@ export const PositionsTable: React.FC<Props> = ({
               >
                 Cerradas ({closedPositions.length})
               </button>
-            </div>
-          )}
-          {closedPositions.length === 0 && (
-            <span className="shrink-0 text-xs font-medium text-[#8c939a] tabular-nums">
-              {positions.length} {positions.length === 1 ? 'activo' : 'activos'}
-            </span>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => setViewMode('earnings')}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 transition ${
+                activeEarnings ? 'bg-[#26292e] text-white' : 'text-[#8c939a] hover:text-white'
+              }`}
+            >
+              <Calendar className="h-3.5 w-3.5" />
+              <span>Reportes</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {activeClosed ? (
+      {activeEarnings ? (
+        <div className="mt-3">
+          {earningsLoading && earningsItems.length === 0 ? (
+            <div className="rounded-lg border border-[#26292e] bg-[#121417] p-6 text-center text-xs text-[#8c939a]">
+              Consultando fechas de próximos reportes...
+            </div>
+          ) : earningsError ? (
+            <div className="rounded-lg border border-[#FF5000]/30 bg-[#121417] p-4 text-xs text-[#FF5000]">
+              {earningsError}
+            </div>
+          ) : earningsItems.length === 0 ? (
+            <div className="rounded-lg border border-[#26292e] bg-[#121417] p-6 text-center text-xs text-[#8c939a]">
+              No hay posiciones abiertas en esta cartera para mostrar reportes.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#1e2125] rounded-lg border border-[#26292e] bg-[#121417]/60">
+              {earningsItems.map((item) => {
+                const pos = positionBySymbol.get(item.symbol)
+                const days = item.days_until
+                let badgeLabel = 'Sin fecha próxima'
+                let badgeClass = 'bg-[#1a1d21] text-[#8c939a]'
+                if (item.earnings_date && days !== null) {
+                  if (days === 0) {
+                    badgeLabel = 'Hoy'
+                    badgeClass = 'bg-[#00C805]/20 text-[#00C805]'
+                  } else if (days === 1) {
+                    badgeLabel = 'Mañana'
+                    badgeClass = 'bg-[#f59e0b]/20 text-[#fbbf24]'
+                  } else if (days > 1 && days <= 14) {
+                    badgeLabel = `En ${days} días`
+                    badgeClass = 'bg-[#f59e0b]/15 text-[#fbbf24]'
+                  } else if (days > 14) {
+                    badgeLabel = `En ${days} días`
+                    badgeClass = 'bg-[#26292e] text-[#d4d8dd]'
+                  } else {
+                    badgeLabel = `Hace ${Math.abs(days)} días`
+                    badgeClass = 'bg-[#1a1d21] text-[#8c939a]'
+                  }
+                }
+                return (
+                  <button
+                    key={item.symbol}
+                    type="button"
+                    onClick={() => onSelectSymbol(item.symbol)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#1a1d21]/70"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <CompanyLogo
+                        symbol={item.symbol}
+                        domain={pos?.website_domain}
+                        size={32}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-white">{item.symbol}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${badgeClass}`}
+                          >
+                            {badgeLabel}
+                          </span>
+                        </div>
+                        <div className="truncate text-xs text-[#8c939a]">
+                          {pos?.name || item.symbol}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right tabular-nums">
+                      <div className="text-xs font-semibold text-white sm:text-sm">
+                        {item.earnings_date
+                          ? item.earnings_date_end
+                            ? `${formatEarningsDate(item.earnings_date)} – ${formatEarningsDate(item.earnings_date_end)}`
+                            : formatEarningsDate(item.earnings_date)
+                          : 'N/D (ETF o sin fecha)'}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap justify-end gap-x-2.5 text-[11px] text-[#8c939a]">
+                        {item.eps_estimate !== null && (
+                          <span>Est. EPS: ${item.eps_estimate.toFixed(2)}</span>
+                        )}
+                        {item.revenue_estimate !== null && (
+                          <span>Ingresos: {formatCompactRevenue(item.revenue_estimate)}</span>
+                        )}
+                        {item.eps_estimate === null &&
+                          item.revenue_estimate === null &&
+                          item.ex_dividend_date && (
+                            <span>Ex-div: {formatEarningsDate(item.ex_dividend_date)}</span>
+                          )}
+                      </div>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : activeClosed ? (
         <>
           <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-[#26292e] bg-[#121417] p-3 text-xs tabular-nums sm:p-4">
             <div>
