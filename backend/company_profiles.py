@@ -589,9 +589,30 @@ CURATED_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`").strip()
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].strip()
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+        return None
+
+
 def _generate_with_gemini(symbol: str, quote_meta: dict[str, Any]) -> dict[str, Any] | None:
     """Optionally generate a structured Spanish business brief using Gemini Free API."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     if not api_key:
         return None
 
@@ -618,50 +639,61 @@ def _generate_with_gemini(symbol: str, quote_meta: dict[str, Any]) -> dict[str, 
         f'}}'
     )
 
-    try:
-        resp = httpx.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-            params={"key": api_key},
-            json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.3,
-                    "responseMimeType": "application/json",
-                },
-            },
-            timeout=15.0,
-        )
-        if resp.status_code != 200:
-            return None
-        candidates = resp.json().get("candidates") or []
-        if not candidates:
-            return None
-        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-        parsed = json.loads(text)
-        if not isinstance(parsed, dict) or not parsed.get("summary"):
-            return None
-
-        how_list = parsed.get("how_it_makes_money") or []
-        clean_how = [
-            {
-                "title": str(item.get("title", "")).strip(),
-                "detail": str(item.get("detail", "")).strip(),
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    for model in models:
+        try:
+            gen_cfg: dict[str, Any] = {
+                "temperature": 0.3,
+                "responseMimeType": "application/json",
             }
-            for item in how_list
-            if isinstance(item, dict) and item.get("title") and item.get("detail")
-        ][:4]
-        risks = [str(r).strip() for r in (parsed.get("risks") or []) if str(r).strip()][:3]
+            if model.startswith("gemini-2.5"):
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            resp = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": gen_cfg,
+                },
+                timeout=18.0,
+            )
+            if resp.status_code != 200:
+                print(f"[gemini] {model} failed HTTP {resp.status_code}: {resp.text[:250]}")
+                continue
+            candidates = resp.json().get("candidates") or []
+            if not candidates:
+                continue
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "\n".join(
+                str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            )
+            parsed = _extract_json_object(text)
+            if not parsed or not parsed.get("summary"):
+                continue
 
-        return {
-            "tagline": str(parsed.get("tagline") or name).strip(),
-            "business_model": str(parsed.get("business_model") or sector).strip(),
-            "summary": str(parsed.get("summary") or "").strip(),
-            "how_it_makes_money": clean_how,
-            "moat": str(parsed.get("moat") or "").strip(),
-            "risks": risks,
-        }
-    except Exception:
-        return None
+            how_list = parsed.get("how_it_makes_money") or []
+            clean_how = [
+                {
+                    "title": str(item.get("title", "")).strip(),
+                    "detail": str(item.get("detail", "")).strip(),
+                }
+                for item in how_list
+                if isinstance(item, dict) and item.get("title") and item.get("detail")
+            ][:4]
+            risks = [str(r).strip() for r in (parsed.get("risks") or []) if str(r).strip()][:3]
+
+            return {
+                "tagline": str(parsed.get("tagline") or name).strip(),
+                "business_model": str(parsed.get("business_model") or sector).strip(),
+                "summary": str(parsed.get("summary") or "").strip(),
+                "how_it_makes_money": clean_how,
+                "moat": str(parsed.get("moat") or "").strip(),
+                "risks": risks,
+            }
+        except Exception as exc:
+            print(f"[gemini] {model} exception: {exc}")
+            continue
+    return None
 
 
 def _build_fallback_profile(symbol: str, quote_meta: dict[str, Any]) -> dict[str, Any]:
