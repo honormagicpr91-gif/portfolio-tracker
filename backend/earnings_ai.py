@@ -1,4 +1,4 @@
-"""Institutional-grade quarterly financial forensics and Gemini earnings analyzer."""
+"""Institutional-grade quarterly & annual financial forensics and Gemini earnings analyzer."""
 
 from __future__ import annotations
 
@@ -13,6 +13,60 @@ import yfinance as yf
 
 import db
 import market_data
+
+_GEMINI_MODELS_CACHE: tuple[float, list[str]] | None = None
+
+
+def _discover_gemini_models(api_key: str) -> list[str]:
+    global _GEMINI_MODELS_CACHE
+    now = time.time()
+    if _GEMINI_MODELS_CACHE and (now - _GEMINI_MODELS_CACHE[0]) < 3600.0 * 6:
+        return _GEMINI_MODELS_CACHE[1]
+
+    discovered: list[str] = []
+    for base in ("v1beta", "v1"):
+        try:
+            resp = httpx.get(
+                f"https://generativelanguage.googleapis.com/{base}/models",
+                headers={"x-goog-api-key": api_key},
+                timeout=8.0,
+            )
+            if resp.status_code != 200:
+                resp = httpx.get(
+                    f"https://generativelanguage.googleapis.com/{base}/models",
+                    params={"key": api_key},
+                    timeout=8.0,
+                )
+            if resp.status_code == 200:
+                for m in resp.json().get("models") or []:
+                    methods = m.get("supportedGenerationMethods") or []
+                    if "generateContent" not in methods:
+                        continue
+                    name = str(m.get("name") or "").replace("models/", "").strip()
+                    if name and name not in discovered:
+                        discovered.append(name)
+                if discovered:
+                    break
+        except Exception:
+            continue
+
+    if discovered:
+        def _rank(m_name: str) -> tuple[int, str]:
+            low = m_name.lower()
+            if "flash" in low and "lite" not in low and "8b" not in low and "image" not in low and "tts" not in low:
+                return (0, low)
+            if "flash" in low and "image" not in low and "tts" not in low:
+                return (1, low)
+            if "pro" in low:
+                return (2, low)
+            return (3, low)
+
+        discovered.sort(key=_rank)
+        top = discovered[:4]
+        _GEMINI_MODELS_CACHE = (now, top)
+        return top
+
+    return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 
 
 def _safe_float(val: Any) -> float | None:
@@ -83,29 +137,13 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
         return None
 
 
-def _extract_quarterly_forensics(symbol: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    ticker = yf.Ticker(symbol)
-    try:
-        inc = ticker.quarterly_income_stmt
-    except Exception:
-        inc = None
-    try:
-        cf = ticker.quarterly_cashflow
-    except Exception:
-        cf = None
-    try:
-        bs = ticker.quarterly_balance_sheet
-    except Exception:
-        bs = None
-
+def _extract_periods(inc: Any, cf: Any, bs: Any, limit: int) -> list[dict[str, Any]]:
     if inc is None or getattr(inc, "empty", True):
-        return [], {}
-
-    cols = sorted(list(inc.columns), reverse=True)[:6]
-    quarters: list[dict[str, Any]] = []
-
+        return []
+    cols = sorted(list(inc.columns), reverse=True)[:limit]
+    rows: list[dict[str, Any]] = []
     for col in cols:
-        q_date = col.strftime("%Y-%m-%d") if hasattr(col, "strftime") else str(col)[:10]
+        p_date = col.strftime("%Y-%m-%d") if hasattr(col, "strftime") else str(col)[:10]
 
         rev = _pick_metric(inc, col, ("Total Revenue", "Operating Revenue"))
         gp = _pick_metric(inc, col, ("Gross Profit",))
@@ -146,9 +184,9 @@ def _extract_quarterly_forensics(symbol: str) -> tuple[list[dict[str, Any]], dic
         inventory = _pick_metric(bs, col, ("Inventory",))
         receivables = _pick_metric(bs, col, ("Accounts Receivable", "Receivables"))
 
-        quarters.append(
+        rows.append(
             {
-                "quarter_end": q_date,
+                "quarter_end": p_date,
                 "revenue": rev,
                 "gross_profit": gp,
                 "operating_income": ebit,
@@ -174,9 +212,69 @@ def _extract_quarterly_forensics(symbol: str) -> tuple[list[dict[str, Any]], dic
                 "capex_pct_rev": _pct(capex, rev),
             }
         )
+    return rows
+
+
+def _extract_forensics(symbol: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    ticker = yf.Ticker(symbol)
+    try:
+        q_inc = ticker.quarterly_income_stmt
+    except Exception:
+        q_inc = None
+    try:
+        q_cf = ticker.quarterly_cashflow
+    except Exception:
+        q_cf = None
+    try:
+        q_bs = ticker.quarterly_balance_sheet
+    except Exception:
+        q_bs = None
+
+    try:
+        a_inc = ticker.income_stmt
+    except Exception:
+        a_inc = None
+    try:
+        a_cf = ticker.cashflow
+    except Exception:
+        a_cf = None
+    try:
+        a_bs = ticker.balance_sheet
+    except Exception:
+        a_bs = None
+
+    quarters = _extract_periods(q_inc, q_cf, q_bs, limit=6)
+    annuals = _extract_periods(a_inc, a_cf, a_bs, limit=4)
+
+    valuation: dict[str, Any] = {}
+    try:
+        info = ticker.info or {}
+        mcap = _safe_float(info.get("marketCap"))
+        pe_trail = _safe_float(info.get("trailingPE"))
+        pe_fwd = _safe_float(info.get("forwardPE"))
+        ev_ebitda = _safe_float(info.get("enterpriseToEbitda"))
+        roe = _safe_float(info.get("returnOnEquity"))
+        roa = _safe_float(info.get("returnOnAssets"))
+        curr_ratio = _safe_float(info.get("currentRatio"))
+        ttm_fcf = sum(q["fcf"] for q in quarters[:4] if q.get("fcf") is not None) if len(quarters) >= 4 else None
+        p_fcf = round(mcap / ttm_fcf, 2) if (mcap and ttm_fcf and ttm_fcf > 0) else None
+        fcf_yield = round((ttm_fcf / mcap) * 100.0, 2) if (mcap and mcap > 0 and ttm_fcf is not None) else None
+        valuation = {
+            "market_cap": mcap,
+            "pe_trailing": round(pe_trail, 2) if pe_trail is not None else None,
+            "pe_forward": round(pe_fwd, 2) if pe_fwd is not None else None,
+            "ev_to_ebitda": round(ev_ebitda, 2) if ev_ebitda is not None else None,
+            "price_to_fcf": p_fcf,
+            "fcf_yield_pct": fcf_yield,
+            "roe_pct": round(roe * 100.0, 2) if roe is not None else None,
+            "roa_pct": round(roa * 100.0, 2) if roa is not None else None,
+            "current_ratio": round(curr_ratio, 2) if curr_ratio is not None else None,
+        }
+    except Exception:
+        pass
 
     if not quarters:
-        return [], {}
+        return [], annuals, {}, valuation
 
     q0 = quarters[0]
     q_yoy = quarters[4] if len(quarters) >= 5 else (quarters[-1] if len(quarters) >= 2 else None)
@@ -195,7 +293,6 @@ def _extract_quarterly_forensics(symbol: str) -> tuple[list[dict[str, Any]], dic
         if (q_yoy and q0["operating_margin_pct"] is not None and q_yoy["operating_margin_pct"] is not None)
         else None
     )
-
     inv_vs_rev_gap = (
         round(inv_yoy - rev_yoy, 2) if (inv_yoy is not None and rev_yoy is not None) else None
     )
@@ -216,7 +313,7 @@ def _extract_quarterly_forensics(symbol: str) -> tuple[list[dict[str, Any]], dic
         "net_debt": q0["net_debt"],
         "inventory_vs_rev_gap_pp": inv_vs_rev_gap,
     }
-    return quarters, signals
+    return quarters, annuals, signals, valuation
 
 
 def _industry_kpi_guide(sector: str, industry: str) -> str:
@@ -236,61 +333,6 @@ def _industry_kpi_guide(sector: str, industry: str) -> str:
     return "Calidad operativa del EBIT, conversión de utilidad a Free Cash Flow, tendencia de márgenes y disciplina de capital."
 
 
-_GEMINI_MODELS_CACHE: tuple[float, list[str]] | None = None
-
-
-def _discover_gemini_models(api_key: str) -> list[str]:
-    global _GEMINI_MODELS_CACHE
-    now = time.time()
-    if _GEMINI_MODELS_CACHE and (now - _GEMINI_MODELS_CACHE[0]) < 3600.0 * 6:
-        return _GEMINI_MODELS_CACHE[1]
-
-    discovered: list[str] = []
-    for base in ("v1beta", "v1"):
-        try:
-            resp = httpx.get(
-                f"https://generativelanguage.googleapis.com/{base}/models",
-                headers={"x-goog-api-key": api_key},
-                timeout=8.0,
-            )
-            if resp.status_code != 200:
-                resp = httpx.get(
-                    f"https://generativelanguage.googleapis.com/{base}/models",
-                    params={"key": api_key},
-                    timeout=8.0,
-                )
-            if resp.status_code == 200:
-                for m in resp.json().get("models") or []:
-                    methods = m.get("supportedGenerationMethods") or []
-                    if "generateContent" not in methods:
-                        continue
-                    name = str(m.get("name") or "").replace("models/", "").strip()
-                    if name and name not in discovered:
-                        discovered.append(name)
-                if discovered:
-                    break
-        except Exception:
-            continue
-
-    if discovered:
-        def _rank(m_name: str) -> tuple[int, str]:
-            low = m_name.lower()
-            if "flash" in low and "lite" not in low and "8b" not in low and "image" not in low and "tts" not in low:
-                return (0, low)
-            if "flash" in low and "image" not in low and "tts" not in low:
-                return (1, low)
-            if "pro" in low:
-                return (2, low)
-            return (3, low)
-
-        discovered.sort(key=_rank)
-        top = discovered[:4]
-        _GEMINI_MODELS_CACHE = (now, top)
-        return top
-
-    return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-
-
 def _run_gemini_analysis(
     symbol: str,
     name: str,
@@ -298,7 +340,9 @@ def _run_gemini_analysis(
     industry: str,
     mode: str,
     quarters: list[dict[str, Any]],
+    annuals: list[dict[str, Any]],
     signals: dict[str, Any],
+    valuation: dict[str, Any],
     earnings_info: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
@@ -323,38 +367,61 @@ def _run_gemini_analysis(
         }
         for q in quarters
     ]
+    compact_annuals = [
+        {
+            "yr": a["quarter_end"][:4],
+            "rev": _fmt_compact(a["revenue"]),
+            "gm_pct": a["gross_margin_pct"],
+            "om_pct": a["operating_margin_pct"],
+            "fcf": _fmt_compact(a["fcf"]),
+            "eps": a["eps"],
+        }
+        for a in annuals
+    ]
 
     mode_instruction = (
-        "MODO PRE-REPORTE (Qué vigilar): Explica los 4-5 KPIs y posibles trampas contables/operativas que el mercado va a juzgar en el próximo reporte trimestral, basándote en la tendencia real de los últimos trimestres."
+        "MODO PRE-REPORTE: Redacta un informe profundo de preparación para el próximo reporte trimestral. Explica los KPIs críticos de su industria, la tendencia estructural (anual y trimestral), posibles trampas contables y qué escenarios moverán la acción."
         if mode == "pre"
-        else "MODO POST-REPORTE (Lectura del último reporte): Evalúa el último trimestre reportado (y si tienes contexto reciente del reporte/guidance, intégralo). Explica la calidad real del crecimiento (si el EPS fue operativo o ayudado por recompras/partidas, si las ventas crecieron sacrificando margen, cómo está el FCF real y qué guía espera el mercado)."
+        else "MODO POST-REPORTE: Redacta un informe profundo de análisis del último trimestre reportado (integrando contexto reciente del reporte y guidance si lo encuentras). Audita la calidad real del crecimiento (EPS operativo vs recompras/partidas, márgenes vs descuentos, conversión a FCF, inventarios/CapEx) y valoración actual."
     )
 
     prompt = (
-        f"Eres un analista financiero institucional (estilo Buy-Side / Hedge Fund) escribiendo en español claro y directo.\n"
-        f"NUNCA hagas un análisis superficial de 'EPS beat / Revenue beat'. Interpreta los números reales para detectar calidad de ganancias, maquillaje contable, recompras vs crecimiento operativo, sacrificio de margen por volumen, acumulación de inventarios, CapEx excesivo o dilución por SBC.\n\n"
+        f"Eres un analista senior de Equity Research (Buy-Side institucional) redactando un memorando PROFUNDO, DETALLADO y EDUCATIVO en español.\n"
+        f"IMPORTANTE: NO hagas resúmenes cortos de 1 línea. Desarrolla cada sección con análisis real, cifras concretas de los estados financieros y explicaciones claras de por qué el mercado reacciona más allá del EPS.\n\n"
         f"ACTIVO: {symbol} ({name}) | Sector: {sector} | Industria: {industry or 'N/D'}\n"
-        f"KPIs clave de esta industria: {kpi_guide}\n"
-        f"Calendario: Próximo/último reporte={earnings_info.get('earnings_date')}, Est. EPS={earnings_info.get('eps_estimate')}, Est. Ingresos={_fmt_compact(earnings_info.get('revenue_estimate'))}\n"
-        f"Señales calculadas: {json.dumps(signals, ensure_ascii=False)}\n"
-        f"Últimos trimestres reales (más reciente primero): {json.dumps(compact_quarters, ensure_ascii=False)}\n\n"
+        f"KPIs de la industria: {kpi_guide}\n"
+        f"Calendario: Reporte={earnings_info.get('earnings_date')}, Est. EPS={earnings_info.get('eps_estimate')}, Est. Ingresos={_fmt_compact(earnings_info.get('revenue_estimate'))}\n"
+        f"Valoración y Rentabilidad: {json.dumps(valuation, ensure_ascii=False)}\n"
+        f"Señales Forenses: {json.dumps(signals, ensure_ascii=False)}\n"
+        f"Histórico Anual: {json.dumps(compact_annuals, ensure_ascii=False)}\n"
+        f"Últimos 6 Trimestres (más reciente primero): {json.dumps(compact_quarters, ensure_ascii=False)}\n\n"
         f"{mode_instruction}\n\n"
         f"Devuelve EXCLUSIVAMENTE un JSON válido (sin texto fuera del JSON) con esta estructura exacta:\n"
         f'{{\n'
-        f'  "headline": "Veredicto ejecutivo de 1 oración sobre la calidad real del negocio y qué define la reacción del mercado",\n'
+        f'  "headline": "Veredicto ejecutivo contundente sobre la calidad del negocio y el punto clave del mercado",\n'
         f'  "quality_score": "Alta" | "Media" | "Precaución",\n'
-        f'  "quality_reason": "1-2 oraciones explicando la calidad de ganancias (ej. conversión a FCF, márgenes, recompras o SBC) usando los números reales",\n'
+        f'  "quality_reason": "Párrafo de 3-4 oraciones explicando la calidad de las ganancias con cifras reales",\n'
+        f'  "deep_memo": {{\n'
+        f'    "business_cycle": "3-5 oraciones sobre el momento del ciclo, demanda real, tendencia anual vs trimestral y posición competitiva",\n'
+        f'    "earnings_audit": "3-5 oraciones de auditoría forense: FCF vs utilidad neta, impacto de recompras en EPS, peso de SBC, inventarios y partidas no operativas",\n'
+        f'    "valuation_view": "3-4 oraciones cruzando los múltiplos actuales (P/E, Forward P/E, EV/EBITDA, FCF Yield, ROE) contra el crecimiento real y riesgos"\n'
+        f'  }},\n'
+        f'  "scenarios": {{\n'
+        f'    "bull": "Escenario alcista (2-3 oraciones con cifras/condiciones concretas que harían subir la acción)",\n'
+        f'    "base": "Escenario base (2-3 oraciones con lo más probable según la tendencia actual)",\n'
+        f'    "bear": "Escenario bajista (2-3 oraciones con el riesgo o decepción que haría caer la acción)"\n'
+        f'  }},\n'
         f'  "watch_items": [\n'
         f'    {{\n'
-        f'      "metric": "Nombre corto del KPI o señal",\n'
-        f'      "why_it_matters": "Por qué el mercado se fija en esto y no solo en el EPS (1-2 oraciones)",\n'
-        f'      "current_signal": "Qué muestran los últimos trimestres hoy con cifras concretas",\n'
-        f'      "bull_vs_bear": "Qué lectura haría subir vs caer a la acción"\n'
+        f'      "metric": "Nombre del KPI o señal",\n'
+        f'      "why_it_matters": "Explicación detallada de por qué el mercado vigila esto y no solo el EPS (2-3 oraciones)",\n'
+        f'      "current_signal": "Lectura concreta de los últimos trimestres con cifras",\n'
+        f'      "bull_vs_bear": "Qué dato haría subir vs caer la acción"\n'
         f'    }}\n'
         f'  ],\n'
-        f'  "red_flags": ["Señal de alerta o posible trampa contable/operativa concreta (máx 4)"],\n'
-        f'  "bull_drivers": ["Fortaleza operativa real respaldada por los números (máx 4)"],\n'
-        f'  "guidance_focus": "1-2 oraciones sobre qué debe decir la gerencia en su guía (guidance) para convencer al mercado"\n'
+        f'  "red_flags": ["Señal de alerta o posible maquillaje contable/operativo explicada con detalle (máx 4)"],\n'
+        f'  "bull_drivers": ["Fortaleza operativa real respaldada por cifras (máx 4)"],\n'
+        f'  "guidance_focus": "2-3 oraciones sobre qué debe confirmar la gerencia en su guía (guidance) y llamada con analistas"\n'
         f'}}'
     )
 
@@ -371,7 +438,7 @@ def _run_gemini_analysis(
             gen_cfg: dict[str, Any] = {"temperature": 0.25}
             if not use_search:
                 gen_cfg["responseMimeType"] = "application/json"
-            if model.startswith("gemini-2.5"):
+            if "2.5" in model or "gemini-3" in model:
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
             body: dict[str, Any] = {
@@ -385,7 +452,7 @@ def _run_gemini_analysis(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json=body,
-                timeout=25.0,
+                timeout=30.0,
             )
             if resp.status_code != 200:
                 last_err = f"http_{resp.status_code}"
@@ -422,10 +489,22 @@ def _run_gemini_analysis(
                         }
                     )
 
+            raw_memo = parsed.get("deep_memo") or {}
+            raw_scen = parsed.get("scenarios") or {}
             return {
                 "headline": str(parsed.get("headline") or "").strip(),
                 "quality_score": score,
                 "quality_reason": str(parsed.get("quality_reason") or "").strip(),
+                "deep_memo": {
+                    "business_cycle": str(raw_memo.get("business_cycle") or "").strip(),
+                    "earnings_audit": str(raw_memo.get("earnings_audit") or "").strip(),
+                    "valuation_view": str(raw_memo.get("valuation_view") or "").strip(),
+                },
+                "scenarios": {
+                    "bull": str(raw_scen.get("bull") or "").strip(),
+                    "base": str(raw_scen.get("base") or "").strip(),
+                    "bear": str(raw_scen.get("bear") or "").strip(),
+                },
                 "watch_items": watch_items,
                 "red_flags": [str(x).strip() for x in (parsed.get("red_flags") or []) if str(x).strip()][:4],
                 "bull_drivers": [str(x).strip() for x in (parsed.get("bull_drivers") or []) if str(x).strip()][:4],
@@ -471,14 +550,16 @@ def get_earnings_analysis(
             "mode": effective_mode,
             "earnings": earnings_info,
             "quarters": [],
+            "annuals": [],
             "signals": {},
+            "valuation": {},
             "ai_analysis": None,
             "ai_status": "etf_not_applicable",
         }
 
-    quarters, signals = _extract_quarterly_forensics(clean_sym)
+    quarters, annuals, signals, valuation = _extract_forensics(clean_sym)
     latest_q = signals.get("latest_quarter") or "none"
-    cache_key = f"{clean_sym}:{latest_q}:{effective_mode}"
+    cache_key = f"v2:{clean_sym}:{latest_q}:{effective_mode}"
 
     ai_analysis: dict[str, Any] | None = None
     ai_status = "ok"
@@ -493,7 +574,9 @@ def get_earnings_analysis(
             "mode": effective_mode,
             "earnings": earnings_info,
             "quarters": [],
+            "annuals": annuals,
             "signals": {},
+            "valuation": valuation,
             "ai_analysis": None,
             "ai_status": "no_financials",
         }
@@ -512,7 +595,9 @@ def get_earnings_analysis(
             industry=industry,
             mode=effective_mode,
             quarters=quarters,
+            annuals=annuals,
             signals=signals,
+            valuation=valuation,
             earnings_info=earnings_info,
         )
         if ai_analysis is not None:
@@ -527,7 +612,9 @@ def get_earnings_analysis(
         "mode": effective_mode,
         "earnings": earnings_info,
         "quarters": quarters,
+        "annuals": annuals,
         "signals": signals,
+        "valuation": valuation,
         "ai_analysis": ai_analysis,
         "ai_status": ai_status,
     }

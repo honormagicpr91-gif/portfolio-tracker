@@ -768,6 +768,32 @@ def get_asset_earnings_analysis(
     )
 
 
+class AssetAskIn(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1500)
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+@app.post("/api/asset/{symbol}/ask")
+def ask_asset_question(
+    symbol: str,
+    payload: AssetAskIn,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    clean_sym = symbol.upper().strip()
+    settings = db.get_settings(user_id=user["id"])
+    quotes = market_data.get_quotes(
+        [clean_sym],
+        finnhub_api_key=settings.get("finnhub_api_key", ""),
+    )
+    quote_meta = quotes.get(clean_sym, {})
+    return company_profiles.ask_about_company(
+        clean_sym,
+        quote_meta,
+        question=payload.question,
+        history=payload.history,
+    )
+
+
 @app.get("/api/earnings-calendar")
 def get_earnings_calendar(
     portfolio_id: int | None = Query(default=None),

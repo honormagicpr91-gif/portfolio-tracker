@@ -17,9 +17,11 @@ import {
   DollarSign,
   ExternalLink,
   Maximize2,
+  MessageCircle,
   Minimize2,
   Plus,
   RotateCcw,
+  Send,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -240,11 +242,16 @@ export const AssetDetailModal: React.FC<Props> = ({
   const [zoomRange, setZoomRange] = useState<[number, number] | null>(null)
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null)
   const [dragEndIdx, setDragEndIdx] = useState<number | null>(null)
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
+  const [chatInput, setChatInput] = useState('')
+  const [chatLoading, setChatLoading] = useState(false)
 
   useEffect(() => {
     let active = true
     setLoadingProfile(true)
     setProfile(null)
+    setChatMessages([])
+    setChatInput('')
     api
       .getAssetProfile(symbol)
       .then((res) => {
@@ -527,6 +534,29 @@ export const AssetDetailModal: React.FC<Props> = ({
       setComparedDone(true)
     } finally {
       setComparing(false)
+    }
+  }
+
+  const handleAskQuestion = async (overrideText?: string) => {
+    const q = (overrideText ?? chatInput).trim()
+    if (!q || chatLoading) return
+    const nextHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...chatMessages,
+      { role: 'user', content: q },
+    ]
+    setChatMessages(nextHistory)
+    if (!overrideText) setChatInput('')
+    setChatLoading(true)
+    try {
+      const res = await api.askAssetQuestion(symbol, q, chatMessages)
+      setChatMessages([...nextHistory, { role: 'assistant', content: res.answer }])
+    } catch {
+      setChatMessages([
+        ...nextHistory,
+        { role: 'assistant', content: 'No pude responder en este momento. Intenta de nuevo.' },
+      ])
+    } finally {
+      setChatLoading(false)
     }
   }
 
@@ -945,6 +975,87 @@ export const AssetDetailModal: React.FC<Props> = ({
                       </ul>
                     </div>
                   )}
+                </div>
+
+                {/* Interactive AI Q&A Box for learning & questions */}
+                <div className="rounded-md border border-[#26292e] bg-[#121417] p-4">
+                  <div className="flex items-center gap-2 text-[14px] font-bold text-white">
+                    <MessageCircle className="h-4 w-4 text-[#00C805]" />
+                    <h3>Pregúntale a la IA sobre {symbol}</h3>
+                  </div>
+                  <p className="mt-1 text-xs text-[#8c939a]">
+                    Pregunta cualquier duda en lenguaje sencillo: qué hace, cómo gana dinero, riesgos o ejemplos cotidianos.
+                  </p>
+
+                  {chatMessages.length === 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {[
+                        '¿Cómo me lo explicarías con un ejemplo sencillo?',
+                        '¿Por qué podría subir o bajar esta acción?',
+                        '¿Qué riesgos tiene a largo plazo?',
+                      ].map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => void handleAskQuestion(suggestion)}
+                          disabled={chatLoading}
+                          className="rounded-full border border-[#26292e] bg-[#0b0d0f] px-3 py-1 text-[11px] font-medium text-[#d4d8dd] transition hover:border-[#00C805]/60 hover:text-white disabled:opacity-50"
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {chatMessages.length > 0 && (
+                    <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-1">
+                      {chatMessages.map((msg, idx) => (
+                        <div
+                          key={idx}
+                          className={`rounded-md px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
+                            msg.role === 'user'
+                              ? 'ml-8 border border-[#00C805]/30 bg-[#00C805]/10 text-white'
+                              : 'mr-4 border border-[#26292e] bg-[#0b0d0f] text-[#d4d8dd]'
+                          }`}
+                        >
+                          <div className="mb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#8c939a]">
+                            {msg.role === 'user' ? 'Tu pregunta' : `IA · ${symbol}`}
+                          </div>
+                          {msg.content}
+                        </div>
+                      ))}
+                      {chatLoading && (
+                        <div className="mr-4 rounded-md border border-[#26292e] bg-[#0b0d0f] px-3 py-2 text-xs text-[#8c939a]">
+                          Pensando respuesta clara sobre {symbol}...
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void handleAskQuestion()
+                    }}
+                    className="mt-3 flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={`Escribe cualquier pregunta sobre ${resolvedName}...`}
+                      disabled={chatLoading}
+                      className="min-w-0 flex-1 rounded-full border border-[#26292e] bg-[#0b0d0f] px-3.5 py-2 text-xs text-white placeholder-[#6c737a] outline-none transition focus:border-[#00C805]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={chatLoading || !chatInput.trim()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#00C805] px-4 py-2 text-xs font-bold text-black transition hover:opacity-90 disabled:opacity-40"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Preguntar</span>
+                    </button>
+                  </form>
                 </div>
 
                 {/* Footer with website + source badge */}

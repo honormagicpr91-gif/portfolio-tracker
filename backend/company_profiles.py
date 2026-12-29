@@ -792,3 +792,81 @@ def get_or_generate_profile(symbol: str, quote_meta: dict[str, Any]) -> dict[str
         **_build_fallback_profile(clean_sym, base_meta),
         "source": "fallback",
     }
+
+
+def ask_about_company(
+    symbol: str,
+    quote_meta: dict[str, Any],
+    question: str,
+    history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Answer any user question about a company/ETF in clear, friendly Spanish."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    if not api_key:
+        return {
+            "answer": "Para usar el chat con IA necesitas tener configurada la variable GEMINI_API_KEY en Render.",
+            "ok": False,
+        }
+
+    clean_q = question.strip()
+    if not clean_q:
+        return {"answer": "Escribe una pregunta para ayudarte.", "ok": False}
+
+    profile = get_or_generate_profile(symbol, quote_meta)
+    system_context = (
+        f"Eres un asesor financiero paciente, amable y muy claro explicando en español a alguien que está aprendiendo a invertir.\n"
+        f"Responde preguntas sobre el activo {profile.get('symbol')} ({profile.get('name')}), sector {profile.get('sector')}, país {profile.get('country')}.\n"
+        f"Contexto del negocio: {profile.get('summary')}\n"
+        f"Ventaja competitiva: {profile.get('moat')}\n"
+        f"Riesgos principales: {', '.join(profile.get('risks') or [])}\n"
+        f"Reglas:\n"
+        f"- Responde directo a lo que pregunta la persona, sin jerga innecesaria (si usas un término como P/E o dividendo, explícalo en 5 palabras).\n"
+        f"- Usa ejemplos cotidianos cuando ayude a entender cómo gana dinero o por qué sube/baja.\n"
+        f"- Sé honesto sobre los riesgos y aclara que es información educativa, no recomendación personalizada de compra."
+    )
+
+    contents: list[dict[str, Any]] = [
+        {"role": "user", "parts": [{"text": system_context}]},
+        {"role": "model", "parts": [{"text": f"Entendido. Estoy listo para responder cualquier duda sobre {profile.get('symbol')} de forma clara y sencilla."}]},
+    ]
+    for msg in (history or [])[-8:]:
+        role = "model" if msg.get("role") == "assistant" else "user"
+        txt = str(msg.get("content") or "").strip()
+        if txt:
+            contents.append({"role": role, "parts": [{"text": txt}]})
+    contents.append({"role": "user", "parts": [{"text": clean_q}]})
+
+    from earnings_ai import _discover_gemini_models
+
+    models = _discover_gemini_models(api_key)
+    for model in models:
+        try:
+            gen_cfg: dict[str, Any] = {"temperature": 0.45}
+            if "2.5" in model or "gemini-3" in model:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            resp = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json={"contents": contents, "generationConfig": gen_cfg},
+                timeout=20.0,
+            )
+            if resp.status_code != 200:
+                continue
+            candidates = resp.json().get("candidates") or []
+            if not candidates:
+                continue
+            parts = candidates[0].get("content", {}).get("parts", [])
+            answer = "\n".join(
+                str(p.get("text", ""))
+                for p in parts
+                if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            ).strip()
+            if answer:
+                return {"answer": answer, "ok": True, "model": model}
+        except Exception:
+            continue
+
+    return {
+        "answer": "No pude conectar con Gemini en este momento. Intenta de nuevo en unos segundos.",
+        "ok": False,
+    }

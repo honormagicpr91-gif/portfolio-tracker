@@ -121,6 +121,18 @@ export const api = {
     request<EarningsAnalysisResponse>(
       `/api/asset/${encodeURIComponent(symbol)}/earnings-analysis?mode=${mode}&refresh=${refresh}`,
     ),
+  askAssetQuestion: (
+    symbol: string,
+    question: string,
+    history: Array<{ role: 'user' | 'assistant'; content: string }> = [],
+  ) =>
+    request<{ answer: string; ok: boolean; model?: string }>(
+      `/api/asset/${encodeURIComponent(symbol)}/ask`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ question, history }),
+      },
+    ),
   getEarningsCalendar: (portfolioId?: number | null) =>
     request<EarningsCalendarResponse>(withPid('/api/earnings-calendar', portfolioId)),
   getTransactions: (portfolioId?: number | null) =>

@@ -190,6 +190,16 @@ export interface EarningsAiVerdict {
   headline: string
   quality_score: 'Alta' | 'Media' | 'Precaución' | string
   quality_reason: string
+  deep_memo?: {
+    business_cycle?: string
+    earnings_audit?: string
+    valuation_view?: string
+  }
+  scenarios?: {
+    bull?: string
+    base?: string
+    bear?: string
+  }
   watch_items: EarningsWatchItem[]
   red_flags: string[]
   bull_drivers: string[]
@@ -208,6 +218,7 @@ export interface EarningsAnalysisResponse {
   mode: 'pre' | 'post'
   earnings: EarningsInfo
   quarters: QuarterForensic[]
+  annuals?: QuarterForensic[]
   signals: {
     latest_quarter?: string
     quarters_count?: number
@@ -223,6 +234,17 @@ export interface EarningsAnalysisResponse {
     capex_pct_rev?: number | null
     net_debt?: number | null
     inventory_vs_rev_gap_pp?: number | null
+  }
+  valuation?: {
+    market_cap?: number | null
+    pe_trailing?: number | null
+    pe_forward?: number | null
+    ev_to_ebitda?: number | null
+    price_to_fcf?: number | null
+    fcf_yield_pct?: number | null
+    roe_pct?: number | null
+    roa_pct?: number | null
+    current_ratio?: number | null
   }
   ai_analysis: EarningsAiVerdict | null
   ai_status: string
