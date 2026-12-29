@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 import company_profiles
 import db
+import earnings_ai
 import importer
 import market_data
 import portfolio_engine
@@ -743,6 +744,28 @@ def get_asset_profile(
     )
     quote_meta = quotes.get(clean_sym, {})
     return company_profiles.get_or_generate_profile(clean_sym, quote_meta)
+
+
+@app.get("/api/asset/{symbol}/earnings-analysis")
+def get_asset_earnings_analysis(
+    symbol: str,
+    mode: str = Query(default="auto"),
+    refresh: bool = Query(default=False),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    clean_sym = symbol.upper().strip()
+    settings = db.get_settings(user_id=user["id"])
+    quotes = market_data.get_quotes(
+        [clean_sym],
+        finnhub_api_key=settings.get("finnhub_api_key", ""),
+    )
+    quote_meta = quotes.get(clean_sym, {})
+    return earnings_ai.get_earnings_analysis(
+        clean_sym,
+        quote_meta,
+        mode=mode,
+        refresh=refresh,
+    )
 
 
 @app.get("/api/earnings-calendar")

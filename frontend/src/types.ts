@@ -152,6 +152,82 @@ export interface EarningsCalendarResponse {
   count: number
 }
 
+export interface QuarterForensic {
+  quarter_end: string
+  revenue: number | null
+  gross_profit: number | null
+  operating_income: number | null
+  net_income: number | null
+  eps: number | null
+  diluted_shares: number | null
+  operating_cash_flow: number | null
+  capex: number | null
+  fcf: number | null
+  sbc: number | null
+  buybacks: number | null
+  cash: number | null
+  total_debt: number | null
+  net_debt: number | null
+  inventory: number | null
+  receivables: number | null
+  gross_margin_pct: number | null
+  operating_margin_pct: number | null
+  net_margin_pct: number | null
+  fcf_margin_pct: number | null
+  fcf_to_net_income_pct: number | null
+  sbc_pct_rev: number | null
+  capex_pct_rev: number | null
+}
+
+export interface EarningsWatchItem {
+  metric: string
+  why_it_matters: string
+  current_signal: string
+  bull_vs_bear: string
+}
+
+export interface EarningsAiVerdict {
+  headline: string
+  quality_score: 'Alta' | 'Media' | 'Precaución' | string
+  quality_reason: string
+  watch_items: EarningsWatchItem[]
+  red_flags: string[]
+  bull_drivers: string[]
+  guidance_focus: string
+  grounded_search?: boolean
+  model?: string
+  cached_at?: string
+}
+
+export interface EarningsAnalysisResponse {
+  symbol: string
+  name: string
+  sector: string
+  industry: string
+  quote_type: string
+  mode: 'pre' | 'post'
+  earnings: EarningsInfo
+  quarters: QuarterForensic[]
+  signals: {
+    latest_quarter?: string
+    quarters_count?: number
+    rev_yoy_pct?: number | null
+    gross_margin_pct?: number | null
+    gross_margin_delta_pp?: number | null
+    operating_margin_pct?: number | null
+    operating_margin_delta_pp?: number | null
+    fcf_margin_pct?: number | null
+    fcf_to_net_income_pct?: number | null
+    share_count_delta_pct?: number | null
+    sbc_pct_rev?: number | null
+    capex_pct_rev?: number | null
+    net_debt?: number | null
+    inventory_vs_rev_gap_pp?: number | null
+  }
+  ai_analysis: EarningsAiVerdict | null
+  ai_status: string
+}
+
 export interface AssetDetailResponse {
   symbol: string
   benchmark: string

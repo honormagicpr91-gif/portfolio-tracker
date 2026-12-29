@@ -247,6 +247,15 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS earnings_analyses (
+                    cache_key TEXT PRIMARY KEY,
+                    analysis_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS price_alerts (
                     id SERIAL PRIMARY KEY,
                     user_id INTEGER NOT NULL,
@@ -358,6 +367,15 @@ def init_db() -> None:
                     symbol TEXT PRIMARY KEY,
                     profile_json TEXT NOT NULL,
                     source TEXT NOT NULL DEFAULT 'ai',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS earnings_analyses (
+                    cache_key TEXT PRIMARY KEY,
+                    analysis_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
@@ -1127,6 +1145,50 @@ def save_cached_company_profile(symbol: str, profile: dict[str, Any], source: st
                 VALUES (?, ?, ?, ?)
                 """,
                 (clean_sym, payload, source, now_iso),
+            )
+
+
+def get_cached_earnings_analysis(cache_key: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = _fetchone(
+            conn,
+            "SELECT analysis_json, updated_at FROM earnings_analyses WHERE cache_key = ?",
+            (cache_key,),
+        )
+        if not row:
+            return None
+        try:
+            data = json.loads(row["analysis_json"])
+            if isinstance(data, dict):
+                data["cached_at"] = row["updated_at"]
+                return data
+        except Exception:
+            return None
+    return None
+
+
+def save_cached_earnings_analysis(cache_key: str, analysis: dict[str, Any]) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(analysis, ensure_ascii=False)
+    with get_conn() as conn:
+        if is_postgres():
+            conn.execute(
+                """
+                INSERT INTO earnings_analyses (cache_key, analysis_json, updated_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (cache_key) DO UPDATE SET
+                    analysis_json = EXCLUDED.analysis_json,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (cache_key, payload, now_iso),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO earnings_analyses (cache_key, analysis_json, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (cache_key, payload, now_iso),
             )
 
 

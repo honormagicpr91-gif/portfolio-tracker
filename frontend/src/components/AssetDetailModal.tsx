@@ -21,6 +21,7 @@ import {
   Plus,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react'
@@ -34,6 +35,7 @@ import type {
 } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
 import { CompanyLogo } from './CompanyLogo'
+import { EarningsAnalysisPanel } from './EarningsAnalysisPanel'
 
 const DETAIL_TIMEFRAMES: Array<{ id: Timeframe; label: string; caption: string }> = [
   { id: '1D', label: '1D', caption: 'Hoy' },
@@ -222,7 +224,7 @@ export const AssetDetailModal: React.FC<Props> = ({
   onSetAlert,
   onClose,
 }) => {
-  const [modalTab, setModalTab] = useState<'chart' | 'business'>('chart')
+  const [modalTab, setModalTab] = useState<'chart' | 'business' | 'earnings_ai'>('chart')
   const [timeframe, setTimeframe] = useState<Timeframe>('1Y')
   const [detail, setDetail] = useState<AssetDetailResponse | null>(null)
   const [profile, setProfile] = useState<CompanyProfile | null>(null)
@@ -822,9 +824,28 @@ export const AssetDetailModal: React.FC<Props> = ({
             <BookOpen className="h-4 w-4" />
             <span>Sobre el negocio</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setModalTab('earnings_ai')}
+            style={
+              modalTab === 'earnings_ai'
+                ? { color: '#00C805', borderBottomColor: '#00C805' }
+                : undefined
+            }
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-[13px] font-bold transition ${
+              modalTab === 'earnings_ai'
+                ? ''
+                : 'border-transparent text-[#8c939a] hover:text-white'
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>Reporte e IA</span>
+          </button>
         </div>
 
-        {modalTab === 'business' ? (
+        {modalTab === 'earnings_ai' ? (
+          <EarningsAnalysisPanel symbol={symbol} />
+        ) : modalTab === 'business' ? (
           <div className="mt-5 space-y-5">
             {loadingProfile ? (
               <div className="rounded-md border border-[#26292e] bg-[#121417] p-8 text-center text-sm text-[#8c939a]">
