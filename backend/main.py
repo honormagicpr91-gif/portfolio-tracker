@@ -157,18 +157,22 @@ def _send_ntfy_push_detailed(topic: str, title: str, message: str) -> tuple[bool
     if not clean or not _NTFY_TOPIC_RE.match(clean):
         return False, "Canal inválido"
     safe_title = (title or "Alerta").encode("ascii", "ignore").decode("ascii").strip() or "Alerta"
+    ntfy_token = os.environ.get("NTFY_TOKEN", "").strip().strip('"').strip("'")
+    headers = {
+        "Title": safe_title,
+        "Priority": "high",
+        "Tags": "bell,chart_with_upwards_trend",
+        "User-Agent": "PortfolioTracker/1.0",
+    }
+    if ntfy_token:
+        headers["Authorization"] = f"Bearer {ntfy_token}"
     last_err = "unknown"
     for attempt in range(2):
         try:
             resp = httpx.post(
                 f"https://ntfy.sh/{clean}",
                 content=message.encode("utf-8"),
-                headers={
-                    "Title": safe_title,
-                    "Priority": "high",
-                    "Tags": "bell,chart_with_upwards_trend",
-                    "User-Agent": "PortfolioTracker/1.0",
-                },
+                headers=headers,
                 timeout=10.0,
             )
             if 200 <= resp.status_code < 300:
