@@ -639,7 +639,9 @@ def _generate_with_gemini(symbol: str, quote_meta: dict[str, Any]) -> dict[str, 
         f'}}'
     )
 
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    from earnings_ai import _discover_gemini_models
+
+    models = _discover_gemini_models(api_key)
     for model in models:
         try:
             gen_cfg: dict[str, Any] = {

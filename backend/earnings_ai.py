@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from typing import Any
 
 import httpx
@@ -235,6 +236,61 @@ def _industry_kpi_guide(sector: str, industry: str) -> str:
     return "Calidad operativa del EBIT, conversión de utilidad a Free Cash Flow, tendencia de márgenes y disciplina de capital."
 
 
+_GEMINI_MODELS_CACHE: tuple[float, list[str]] | None = None
+
+
+def _discover_gemini_models(api_key: str) -> list[str]:
+    global _GEMINI_MODELS_CACHE
+    now = time.time()
+    if _GEMINI_MODELS_CACHE and (now - _GEMINI_MODELS_CACHE[0]) < 3600.0 * 6:
+        return _GEMINI_MODELS_CACHE[1]
+
+    discovered: list[str] = []
+    for base in ("v1beta", "v1"):
+        try:
+            resp = httpx.get(
+                f"https://generativelanguage.googleapis.com/{base}/models",
+                headers={"x-goog-api-key": api_key},
+                timeout=8.0,
+            )
+            if resp.status_code != 200:
+                resp = httpx.get(
+                    f"https://generativelanguage.googleapis.com/{base}/models",
+                    params={"key": api_key},
+                    timeout=8.0,
+                )
+            if resp.status_code == 200:
+                for m in resp.json().get("models") or []:
+                    methods = m.get("supportedGenerationMethods") or []
+                    if "generateContent" not in methods:
+                        continue
+                    name = str(m.get("name") or "").replace("models/", "").strip()
+                    if name and name not in discovered:
+                        discovered.append(name)
+                if discovered:
+                    break
+        except Exception:
+            continue
+
+    if discovered:
+        def _rank(m_name: str) -> tuple[int, str]:
+            low = m_name.lower()
+            if "flash" in low and "lite" not in low and "8b" not in low and "image" not in low and "tts" not in low:
+                return (0, low)
+            if "flash" in low and "image" not in low and "tts" not in low:
+                return (1, low)
+            if "pro" in low:
+                return (2, low)
+            return (3, low)
+
+        discovered.sort(key=_rank)
+        top = discovered[:4]
+        _GEMINI_MODELS_CACHE = (now, top)
+        return top
+
+    return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
+
 def _run_gemini_analysis(
     symbol: str,
     name: str,
@@ -302,11 +358,12 @@ def _run_gemini_analysis(
         f'}}'
     )
 
+    live_models = _discover_gemini_models(api_key)
     attempts: list[tuple[str, bool]] = []
-    if mode == "post":
-        attempts.append(("gemini-2.5-flash", True))
-    attempts.append(("gemini-2.5-flash", False))
-    attempts.append(("gemini-2.0-flash", False))
+    if mode == "post" and live_models:
+        attempts.append((live_models[0], True))
+    for m_name in live_models:
+        attempts.append((m_name, False))
 
     last_err = "api_error"
     for model, use_search in attempts:
