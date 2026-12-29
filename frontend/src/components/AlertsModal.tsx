@@ -162,41 +162,104 @@ export const AlertsModal: React.FC<Props> = ({
   }
 
   const triggeredAlerts = alerts.filter((a) => a.triggered && !a.active)
-  const activeAlerts = alerts.filter((a) => a.active)
+  const activeAlerts = [...alerts.filter((a) => a.active)].sort((a, b) => {
+    const da = a.distance_pct !== null ? Math.abs(a.distance_pct) : 9999
+    const db = b.distance_pct !== null ? Math.abs(b.distance_pct) : 9999
+    return da - db
+  })
+  const nearCount = activeAlerts.filter(
+    (a) => a.distance_pct !== null && Math.abs(a.distance_pct) <= 5,
+  ).length
+
+  const posBySymbol = new Map<string, Position>()
+  for (const p of positions) {
+    posBySymbol.set(p.symbol.toUpperCase(), p)
+  }
+
+  const getProximityStyle = (absDist: number | null) => {
+    if (absDist === null) {
+      return {
+        label: 'Sin precio',
+        accent: '#8c939a',
+        cardCls: 'border-[#26292e] bg-[#0e1013]',
+        badgeCls: 'bg-[#1a1d21] text-[#8c939a]',
+        barPct: 0,
+      }
+    }
+    if (absDist <= 3) {
+      return {
+        label: '¡A punto!',
+        accent: '#00C805',
+        cardCls: 'border-[#00C805]/45 bg-[#00C805]/[0.08]',
+        badgeCls: 'bg-[#00C805]/20 text-[#00C805]',
+        barPct: Math.max(88, Math.min(99, 100 - absDist * 3)),
+      }
+    }
+    if (absDist <= 10) {
+      return {
+        label: 'Acercándose',
+        accent: '#fbbf24',
+        cardCls: 'border-[#f59e0b]/40 bg-[#f59e0b]/[0.07]',
+        badgeCls: 'bg-[#f59e0b]/20 text-[#fbbf24]',
+        barPct: Math.max(60, 88 - (absDist - 3) * 4),
+      }
+    }
+    if (absDist <= 20) {
+      return {
+        label: 'En rango',
+        accent: '#60a5fa',
+        cardCls: 'border-[#3b82f6]/35 bg-[#3b82f6]/[0.05]',
+        badgeCls: 'bg-[#3b82f6]/20 text-[#60a5fa]',
+        barPct: Math.max(32, 60 - (absDist - 10) * 2.8),
+      }
+    }
+    return {
+      label: 'Lejos',
+      accent: '#8c939a',
+      cardCls: 'border-[#26292e] bg-[#0e1013]',
+      badgeCls: 'bg-[#1a1d21] text-[#8c939a]',
+      barPct: Math.max(8, 32 - Math.min(24, (absDist - 20) * 0.8)),
+    }
+  }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2.5 backdrop-blur-sm sm:p-5"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[#26292e] bg-[#0b0d10] shadow-2xl"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#26292e] bg-[#0b0d10] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#1e2125] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#00C805]/15 text-[#00C805]">
-              <Bell className="h-4 w-4" />
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#00C805]/15 text-[#00C805]">
+              <Bell className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h2 className="text-[15px] font-bold text-white">Alertas de Precio</h2>
+              <h2 className="text-[16px] font-bold text-white sm:text-[17px]">
+                Radar de Alertas de Precio
+              </h2>
               <p className="text-[11px] text-[#8c939a]">
-                Define precios objetivo y recibe avisos en tiempo real.
+                Ordenadas por cercanía al objetivo · Verde (≤3%) · Ámbar (≤10%) · Azul (≤20%) · Gris (&gt;20%)
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#8c939a] transition hover:bg-[#1a1d21] hover:text-white"
+            className="rounded-full p-2 text-[#8c939a] transition hover:bg-[#1a1d21] hover:text-white"
             aria-label="Cerrar"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left Column: Create Form + ntfy */}
+            <div className="space-y-4 lg:col-span-5">
           {/* Quick Create Form */}
           <form onSubmit={handleCreate} className="space-y-3 rounded-lg border border-[#26292e] bg-[#121417] p-3.5">
             {positions.length > 0 && (
@@ -320,6 +383,26 @@ export const AlertsModal: React.FC<Props> = ({
             </button>
           </form>
 
+          {/* Triggered & Active Alerts Column */}
+          </div>
+
+          <div className="space-y-4 lg:col-span-7">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-lg border border-[#26292e] bg-[#121417] px-3 py-2">
+                <div className="text-[10px] text-[#8c939a]">Vigilando</div>
+                <div className="text-sm font-bold text-white tabular-nums">{activeAlerts.length}</div>
+              </div>
+              <div className="rounded-lg border border-[#00C805]/30 bg-[#00C805]/5 px-3 py-2">
+                <div className="text-[10px] text-[#00C805]">Muy cerca (≤5%)</div>
+                <div className="text-sm font-bold text-[#00C805] tabular-nums">{nearCount}</div>
+              </div>
+              <div className="rounded-lg border border-[#26292e] bg-[#121417] px-3 py-2">
+                <div className="text-[10px] text-[#8c939a]">Alcanzadas</div>
+                <div className="text-sm font-bold text-white tabular-nums">{triggeredAlerts.length}</div>
+              </div>
+            </div>
+
           {/* Triggered Alerts */}
           {triggeredAlerts.length > 0 && (
             <div className="space-y-2">
@@ -390,74 +473,141 @@ export const AlertsModal: React.FC<Props> = ({
           )}
 
           {/* Active Alerts */}
-          <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#8c939a]">
-              Vigilando ahora ({activeAlerts.length})
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#8c939a]">
+              <span>Vigilando ahora ({activeAlerts.length})</span>
+              <span className="font-normal normal-case text-[#6c737a]">
+                Más cercanas arriba
+              </span>
             </div>
             {activeAlerts.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[#26292e] py-6 text-center text-xs text-[#6c737a]">
-                No tienes alertas activas. Crea una arriba para vigilar cualquier acción.
+              <div className="rounded-lg border border-dashed border-[#26292e] py-8 text-center text-xs text-[#6c737a]">
+                No tienes alertas activas. Crea una a la izquierda para vigilar cualquier acción.
               </div>
             ) : (
-              <div className="divide-y divide-[#1a1d21] rounded-lg border border-[#26292e] bg-[#0e1013]">
-                {activeAlerts.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onSelectSymbol) {
-                          onClose()
-                          onSelectSymbol(a.symbol)
-                        }
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    >
-                      <CompanyLogo symbol={a.symbol} size={26} />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold text-white">{a.symbol}</span>
-                          <span
-                            className="inline-flex items-center gap-0.5 text-[10px] font-semibold"
-                            style={{ color: a.direction === 'above' ? '#00C805' : '#FF5000' }}
-                          >
-                            {a.direction === 'above' ? 'Suba a ≥' : 'Baje a ≤'}{' '}
-                            {formatCurrency(a.target_price, currency)}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-[#8c939a] tabular-nums">
-                          {a.current_price !== null
-                            ? `Actual: ${formatCurrency(a.current_price, currency)}`
-                            : 'Sin precio'}
-                          {a.distance_pct !== null && (
-                            <span className="ml-1.5 text-[#6c737a]">
-                              ({a.distance_pct > 0 ? '+' : ''}
-                              {a.distance_pct.toFixed(1)}%)
-                            </span>
-                          )}
-                        </div>
-                        {a.note && <div className="truncate text-[10px] text-[#6c737a]">{a.note}</div>}
-                      </div>
-                    </button>
+              <div className="space-y-2.5">
+                {activeAlerts.map((a) => {
+                  const absDist = a.distance_pct !== null ? Math.abs(a.distance_pct) : null
+                  const prox = getProximityStyle(absDist)
+                  const pos = posBySymbol.get(a.symbol.toUpperCase())
+                  const diffAmount =
+                    a.current_price !== null ? a.target_price - a.current_price : null
 
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(a.id)}
-                      className="rounded-md p-1.5 text-[#6c737a] transition hover:bg-[#1a1d21] hover:text-[#FF5000]"
-                      title="Eliminar alerta"
+                  return (
+                    <div
+                      key={a.id}
+                      className={`rounded-lg border p-3.5 transition ${prox.cardCls}`}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onSelectSymbol) {
+                              onClose()
+                              onSelectSymbol(a.symbol)
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                        >
+                          <CompanyLogo
+                            symbol={a.symbol}
+                            domain={pos?.website_domain}
+                            size={32}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-white">{a.symbol}</span>
+                              {pos?.name && (
+                                <span className="max-w-[160px] truncate text-[11px] text-[#8c939a]">
+                                  {pos.name}
+                                </span>
+                              )}
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${prox.badgeCls}`}
+                              >
+                                {prox.label}
+                              </span>
+                            </div>
+
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                              <span className="text-[#9ba3ab]">
+                                Actual:{' '}
+                                <strong className="text-white">
+                                  {a.current_price !== null
+                                    ? formatCurrency(a.current_price, currency)
+                                    : 'N/D'}
+                                </strong>
+                              </span>
+                              <span className="text-[#6c737a]">→</span>
+                              <span
+                                className="font-semibold"
+                                style={{ color: a.direction === 'above' ? '#00C805' : '#FF5000' }}
+                              >
+                                {a.direction === 'above' ? 'Meta ≥' : 'Meta ≤'}{' '}
+                                {formatCurrency(a.target_price, currency)}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className="text-right tabular-nums">
+                            {a.distance_pct !== null && (
+                              <div
+                                className="text-sm font-bold"
+                                style={{ color: prox.accent }}
+                              >
+                                {a.distance_pct > 0 ? '+' : ''}
+                                {a.distance_pct.toFixed(1)}%
+                              </div>
+                            )}
+                            {diffAmount !== null && (
+                              <div className="text-[10px] text-[#8c939a]">
+                                {diffAmount >= 0 ? '+' : ''}
+                                {formatCurrency(diffAmount, currency)}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(a.id)}
+                            className="rounded-md p-1.5 text-[#6c737a] transition hover:bg-black/40 hover:text-[#FF5000]"
+                            title="Eliminar alerta"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Proximity Progress Bar */}
+                      {absDist !== null && (
+                        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-black/50">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${prox.barPct}%`,
+                              backgroundColor: prox.accent,
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {a.note && (
+                        <div className="mt-2 rounded bg-black/35 px-2.5 py-1 text-[11px] text-[#9ba3ab]">
+                          {a.note}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
+          </div>
+          </div>
 
           {/* Optional 24/7 Phone Push Setup (ntfy.sh) — Collapsible so modal stays ultra-clean */}
-          <div className="rounded-lg border border-[#26292e] bg-[#0e1013]">
+          <div className="mt-5 rounded-lg border border-[#26292e] bg-[#0e1013]">
             <button
               type="button"
               onClick={() => setPushExpanded((v) => !v)}
