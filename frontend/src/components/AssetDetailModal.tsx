@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -15,7 +16,10 @@ import {
   Calendar,
   DollarSign,
   ExternalLink,
+  Maximize2,
+  Minimize2,
   Plus,
+  RotateCcw,
   ShieldCheck,
   TrendingUp,
   X,
@@ -40,7 +44,7 @@ const DETAIL_TIMEFRAMES: Array<{ id: Timeframe; label: string; caption: string }
   { id: 'YTD', label: 'YTD', caption: 'En el año' },
   { id: '1Y', label: '1A', caption: 'Último año' },
   { id: '5Y', label: '5A', caption: 'Últimos 5 años' },
-  { id: 'ALL', label: 'Todo', caption: 'Histórico' },
+  { id: 'ALL', label: 'Máx', caption: 'Histórico máximo' },
 ]
 
 interface EnrichedPoint {
@@ -230,6 +234,10 @@ export const AssetDetailModal: React.FC<Props> = ({
   const [selectedTxId, setSelectedTxId] = useState<number | null>(null)
   const [comparing, setComparing] = useState(false)
   const [comparedDone, setComparedDone] = useState(false)
+  const [chartExpanded, setChartExpanded] = useState(false)
+  const [zoomRange, setZoomRange] = useState<[number, number] | null>(null)
+  const [dragStartIdx, setDragStartIdx] = useState<number | null>(null)
+  const [dragEndIdx, setDragEndIdx] = useState<number | null>(null)
 
   useEffect(() => {
     let active = true
@@ -255,6 +263,9 @@ export const AssetDetailModal: React.FC<Props> = ({
     let active = true
     setLoading(true)
     setHoveredPoint(null)
+    setZoomRange(null)
+    setDragStartIdx(null)
+    setDragEndIdx(null)
     api
       .getAssetDetail(symbol, timeframe, benchmark, portfolioId)
       .then((res) => {
@@ -347,7 +358,33 @@ export const AssetDetailModal: React.FC<Props> = ({
     }
   }, [detail])
 
-  const last = enrichedSeries[enrichedSeries.length - 1]
+  const visibleSeries = useMemo(() => {
+    if (!zoomRange || enrichedSeries.length === 0) return enrichedSeries
+    const [rawStart, rawEnd] = zoomRange
+    const start = Math.max(0, Math.min(rawStart, enrichedSeries.length - 1))
+    const end = Math.max(start + 1, Math.min(rawEnd, enrichedSeries.length - 1))
+    const slice = enrichedSeries.slice(start, end + 1)
+    if (slice.length === 0) return enrichedSeries
+
+    const baseAssetFactor = 1 + slice[0].asset_pct / 100
+    const firstBench = slice.find((p) => p.benchmark_pct !== null)?.benchmark_pct ?? null
+    const baseBenchFactor = firstBench !== null ? 1 + firstBench / 100 : null
+
+    return slice.map((pt) => ({
+      ...pt,
+      asset_pct:
+        baseAssetFactor > 0
+          ? Number((((1 + pt.asset_pct / 100) / baseAssetFactor - 1) * 100).toFixed(2))
+          : pt.asset_pct,
+      benchmark_pct:
+        pt.benchmark_pct !== null && baseBenchFactor !== null && baseBenchFactor > 0
+          ? Number((((1 + pt.benchmark_pct / 100) / baseBenchFactor - 1) * 100).toFixed(2))
+          : pt.benchmark_pct,
+    }))
+  }, [enrichedSeries, zoomRange])
+
+  const last = visibleSeries[visibleSeries.length - 1]
+  const firstVisible = visibleSeries[0]
   const activeTfMeta = DETAIL_TIMEFRAMES.find((t) => t.id === timeframe) ?? DETAIL_TIMEFRAMES[6]
 
   const resolvedName = position?.name || detail?.quote?.name || initialName || symbol
@@ -457,19 +494,25 @@ export const AssetDetailModal: React.FC<Props> = ({
 
   // Compute reference line Y (% relative to series[0].price) when user clicks a specific purchase
   const selectedEntryPct = useMemo<number | null>(() => {
-    if (!selectedLot || enrichedSeries.length === 0) return null
-    const basePrice = enrichedSeries[0]?.price
+    if (!selectedLot || visibleSeries.length === 0) return null
+    const basePrice = visibleSeries[0]?.price
     if (!basePrice || basePrice <= 0) return null
     return ((selectedLot.unitPriceDisplay / basePrice) - 1) * 100
-  }, [selectedLot, enrichedSeries])
+  }, [selectedLot, visibleSeries])
 
   const displayedPrice = hoveredPoint ? hoveredPoint.price : liveQuotePrice
   const displayedPct = hoveredPoint
     ? hoveredPoint.asset_pct
-    : timeframe === '1D'
-      ? computedDayPct
-      : last?.asset_pct ?? computedDayPct
-  const displayedCaption = hoveredPoint ? formatScrubDate(hoveredPoint.ts) : activeTfMeta.caption
+    : zoomRange !== null
+      ? last?.asset_pct ?? computedDayPct
+      : timeframe === '1D'
+        ? computedDayPct
+        : last?.asset_pct ?? computedDayPct
+  const displayedCaption = hoveredPoint
+    ? formatScrubDate(hoveredPoint.ts)
+    : zoomRange !== null && firstVisible && last
+      ? `Zoom: ${formatScrubDate(firstVisible.ts)} – ${formatScrubDate(last.ts)}`
+      : activeTfMeta.caption
 
   const isPositive = displayedPct >= 0
   const accentColor = isPositive ? '#00C805' : '#FF5000'
@@ -486,9 +529,9 @@ export const AssetDetailModal: React.FC<Props> = ({
   }
 
   const yDomain = useMemo<[number, number] | ['auto', 'auto']>(() => {
-    if (enrichedSeries.length === 0) return ['auto', 'auto']
+    if (visibleSeries.length === 0) return ['auto', 'auto']
     const vals: number[] = []
-    for (const p of enrichedSeries) {
+    for (const p of visibleSeries) {
       vals.push(p.asset_pct)
       if (showBenchmark && p.benchmark_pct !== null) vals.push(p.benchmark_pct)
     }
@@ -499,7 +542,7 @@ export const AssetDetailModal: React.FC<Props> = ({
     const max = Math.max(0, ...vals)
     const pad = Math.max((max - min) * 0.14, 1.5)
     return [min - pad, max + pad]
-  }, [enrichedSeries, showBenchmark, selectedEntryPct])
+  }, [visibleSeries, showBenchmark, selectedEntryPct])
 
   const renderTradeDot = (dotProps: {
     cx?: number
@@ -612,7 +655,9 @@ export const AssetDetailModal: React.FC<Props> = ({
       onClick={onClose}
     >
       <div
-        className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-t-2xl border-t border-[#26292e] bg-black p-4 pb-8 shadow-2xl sm:rounded-lg sm:border sm:p-6"
+        className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border-t border-[#26292e] bg-black p-4 pb-8 shadow-2xl transition-all sm:rounded-lg sm:border sm:p-6 ${
+          chartExpanded ? 'max-w-6xl' : 'max-w-4xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Robinhood Stock Header */}
@@ -930,30 +975,115 @@ export const AssetDetailModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Gridless Robinhood Stock Chart with Pulsing Buy/Sell Dots */}
-        <div className="mt-4 h-56 w-full sm:mt-5 sm:h-64">
+        {/* Gridless Stock Chart with Drag-to-Zoom & Pulsing Buy/Sell Dots */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="text-[#6c737a]">
+            {zoomRange !== null ? (
+              <button
+                type="button"
+                onClick={() => setZoomRange(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-[#26292e] bg-[#121417] px-2.5 py-1 font-semibold text-white transition hover:border-[#4b525a]"
+              >
+                <RotateCcw className="h-3 w-3 text-[#00C805]" />
+                <span>Restablecer zoom</span>
+              </button>
+            ) : (
+              <span className="hidden sm:inline">
+                Arrastra sobre la gráfica para hacer zoom en cualquier rango
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setChartExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-full border border-[#26292e] bg-[#121417] px-2.5 py-1 font-semibold text-[#d4d8dd] transition hover:border-[#4b525a] hover:text-white"
+          >
+            {chartExpanded ? (
+              <>
+                <Minimize2 className="h-3 w-3" />
+                <span>Tamaño normal</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3 w-3" />
+                <span>Agrandar gráfica</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        <div
+          className={`mt-2 w-full select-none transition-all ${
+            chartExpanded ? 'h-80 sm:h-[430px]' : 'h-56 sm:h-64'
+          }`}
+          onDoubleClick={() => setZoomRange(null)}
+        >
           {loading ? (
             <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
               Cargando histórico de {symbol}...
             </div>
-          ) : enrichedSeries.length === 0 ? (
+          ) : visibleSeries.length === 0 ? (
             <div className="flex h-full items-center justify-center text-sm text-[#8c939a]">
               Sin datos históricos disponibles para {symbol} en este periodo.
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
-                data={enrichedSeries}
+                data={visibleSeries}
                 margin={{ top: 14, right: 12, left: 12, bottom: 10 }}
+                onMouseDown={(state) => {
+                  const idx =
+                    typeof state?.activeTooltipIndex === 'number'
+                      ? state.activeTooltipIndex
+                      : null
+                  if (idx !== null) {
+                    setDragStartIdx(idx)
+                    setDragEndIdx(idx)
+                  }
+                }}
                 onMouseMove={(state) => {
                   const payload = state?.activePayload?.[0]?.payload as EnrichedPoint | undefined
                   if (payload) setHoveredPoint(payload)
+                  if (dragStartIdx !== null && typeof state?.activeTooltipIndex === 'number') {
+                    setDragEndIdx(state.activeTooltipIndex)
+                  }
                 }}
-                onMouseLeave={() => setHoveredPoint(null)}
+                onMouseUp={() => {
+                  if (
+                    dragStartIdx !== null &&
+                    dragEndIdx !== null &&
+                    Math.abs(dragEndIdx - dragStartIdx) >= 3
+                  ) {
+                    const baseOffset = zoomRange ? zoomRange[0] : 0
+                    const lo = baseOffset + Math.min(dragStartIdx, dragEndIdx)
+                    const hi = baseOffset + Math.max(dragStartIdx, dragEndIdx)
+                    setZoomRange([lo, hi])
+                  }
+                  setDragStartIdx(null)
+                  setDragEndIdx(null)
+                }}
+                onMouseLeave={() => {
+                  setHoveredPoint(null)
+                  setDragStartIdx(null)
+                  setDragEndIdx(null)
+                }}
               >
                 <XAxis dataKey="ts" hide />
                 <YAxis domain={yDomain} hide />
                 <ReferenceLine y={0} stroke="#434950" strokeDasharray="2 4" />
+                {dragStartIdx !== null &&
+                  dragEndIdx !== null &&
+                  dragStartIdx !== dragEndIdx &&
+                  visibleSeries[Math.min(dragStartIdx, dragEndIdx)] &&
+                  visibleSeries[Math.max(dragStartIdx, dragEndIdx)] && (
+                    <ReferenceArea
+                      x1={visibleSeries[Math.min(dragStartIdx, dragEndIdx)].ts}
+                      x2={visibleSeries[Math.max(dragStartIdx, dragEndIdx)].ts}
+                      strokeOpacity={0.35}
+                      fill={accentColor}
+                      fillOpacity={0.14}
+                    />
+                  )}
                 {selectedEntryPct !== null && (
                   <ReferenceLine
                     y={selectedEntryPct}

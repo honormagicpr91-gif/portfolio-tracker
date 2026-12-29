@@ -658,9 +658,8 @@ def get_asset_detail(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
-    trade_dates = [t["date"] for t in txs if t["type"] in {"BUY", "SELL"} and t.get("date")]
-    first_tx_date = min(trade_dates) if trade_dates else None
-    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe, start_date=first_tx_date)
+    asset_start = "1990-01-01" if timeframe.upper() in {"ALL", "TODO", "MAX"} else None
+    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe, start_date=asset_start)
     splits = market_data.get_splits([clean_sym])
     histories = portfolio_engine.normalize_histories_for_splits(histories, splits)
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))

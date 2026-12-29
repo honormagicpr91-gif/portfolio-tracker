@@ -636,7 +636,7 @@ def _daily_needed_start(timeframe: str, start_date: str | None) -> date:
     if start_date:
         try:
             earliest = date.fromisoformat(start_date[:10]) - timedelta(days=14)
-            min_allowed = today - timedelta(days=366 * 20)
+            min_allowed = today - timedelta(days=366 * 30)
             return max(earliest, min_allowed)
         except ValueError:
             pass
