@@ -152,21 +152,38 @@ _ALERT_BG_INTERVAL_SEC = 300.0  # Max 1 background push check every 5 minutes on
 _NTFY_TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 
 
-def _send_ntfy_push(topic: str, title: str, message: str) -> bool:
+def _send_ntfy_push_detailed(topic: str, title: str, message: str) -> tuple[bool, str]:
     clean = (topic or "").strip()
     if not clean or not _NTFY_TOPIC_RE.match(clean):
-        return False
+        return False, "Canal inválido"
     safe_title = (title or "Alerta").encode("ascii", "ignore").decode("ascii").strip() or "Alerta"
-    try:
-        resp = httpx.post(
-            f"https://ntfy.sh/{clean}",
-            content=message.encode("utf-8"),
-            headers={"Title": safe_title, "Priority": "high", "Tags": "bell,chart_with_upwards_trend"},
-            timeout=5.0,
-        )
-        return 200 <= resp.status_code < 300
-    except Exception:
-        return False
+    last_err = "unknown"
+    for attempt in range(2):
+        try:
+            resp = httpx.post(
+                f"https://ntfy.sh/{clean}",
+                content=message.encode("utf-8"),
+                headers={
+                    "Title": safe_title,
+                    "Priority": "high",
+                    "Tags": "bell,chart_with_upwards_trend",
+                    "User-Agent": "PortfolioTracker/1.0",
+                },
+                timeout=10.0,
+            )
+            if 200 <= resp.status_code < 300:
+                return True, "ok"
+            last_err = f"HTTP {resp.status_code}: {resp.text[:120]}"
+            print(f"[ntfy] attempt {attempt + 1} failed: {last_err}")
+        except Exception as exc:
+            last_err = str(exc)
+            print(f"[ntfy] attempt {attempt + 1} exception: {last_err}")
+    return False, last_err
+
+
+def _send_ntfy_push(topic: str, title: str, message: str) -> bool:
+    ok, _ = _send_ntfy_push_detailed(topic, title, message)
+    return ok
 
 
 def _evaluate_alerts_list(
@@ -628,13 +645,16 @@ def test_alert_push(user: dict[str, Any] = Depends(require_user)) -> dict[str, A
             status_code=400,
             detail="El canal solo puede contener letras, números, guiones y guiones bajos (3-80 caracteres).",
         )
-    ok = _send_ntfy_push(
+    ok, detail = _send_ntfy_push_detailed(
         topic,
         title="Prueba de alerta - Portafolio",
         message="Las notificaciones al celular están conectadas y funcionando correctamente.",
     )
     if not ok:
-        raise HTTPException(status_code=502, detail="No se pudo enviar la notificación a ntfy.sh.")
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo enviar la notificación a ntfy.sh ({detail}).",
+        )
     return {"sent": True, "topic": topic}
 
 
