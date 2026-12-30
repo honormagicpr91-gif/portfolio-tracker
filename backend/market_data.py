@@ -273,6 +273,16 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
         if cached and now - cached[0] < META_TTL_SEC:
             return cached[1]
 
+    try:
+        import db as _db
+        db_cached = _db.get_cached_ticker_meta(symbol)
+        if db_cached and (db_cached.get("sector") not in {"", "Otros"} or db_cached.get("quote_type") == "ETF"):
+            with _CACHE_LOCK:
+                _META_CACHE[symbol] = (now, db_cached)
+            return db_cached
+    except Exception:
+        pass
+
     v8 = v8_meta or {}
     known = KNOWN_PROFILES.get(symbol)
     if known:
@@ -330,6 +340,12 @@ def _build_metadata(symbol: str, v8_meta: dict[str, Any] | None = None) -> dict[
         # Only cache long-term if we resolved a real country or name; otherwise retry soon
         ttl_offset = 0.0 if (country or name != symbol) else (META_TTL_SEC - 120.0)
         _META_CACHE[symbol] = (now - ttl_offset, meta)
+    if sector not in {"", "Otros"} or industry or quote_type == "ETF":
+        try:
+            import db as _db
+            _db.save_cached_ticker_meta(symbol, meta)
+        except Exception:
+            pass
     return meta
 
 

@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { Plus } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import type {
   BenchmarkItem,
   PerformancePoint,
@@ -42,6 +42,7 @@ interface Props {
   onToggleBenchmark: (symbol: string) => void
   availableBenchmarks: BenchmarkItem[]
   onAddCustomBenchmark: (symbol: string, name: string) => Promise<void>
+  onDeleteBenchmark?: (symbol: string) => Promise<void> | void
   currency: string
   accentColor: string
 }
@@ -130,6 +131,7 @@ export const PerformanceChart: React.FC<Props> = ({
   onToggleBenchmark,
   availableBenchmarks,
   onAddCustomBenchmark,
+  onDeleteBenchmark,
   currency,
   accentColor,
 }) => {
@@ -526,22 +528,38 @@ export const PerformanceChart: React.FC<Props> = ({
             const activeIdx = selectedBenchmarks.indexOf(b.symbol)
             const active = activeIdx !== -1
             const color = active ? BENCHMARK_COLORS[activeIdx % BENCHMARK_COLORS.length] : undefined
+            const canDelete = Boolean(onDeleteBenchmark) && availableBenchmarks.length > 1
             return (
-              <button
+              <div
                 key={b.symbol}
-                type="button"
-                onClick={() => onToggleBenchmark(b.symbol)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                className={`inline-flex items-center rounded-full border text-xs font-semibold transition ${
                   active
                     ? 'border-[#3c4149] bg-[#1a1d21] text-white'
                     : 'border-[#26292e] bg-black text-[#8c939a] hover:border-[#3c4149] hover:text-white'
                 }`}
               >
-                {active && (
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+                <button
+                  type="button"
+                  onClick={() => onToggleBenchmark(b.symbol)}
+                  className={`inline-flex items-center gap-1.5 py-1 ${canDelete ? 'pl-3 pr-1.5' : 'px-3'}`}
+                >
+                  {active && (
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+                  )}
+                  <span>{b.name}</span>
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteBenchmark?.(b.symbol)}
+                    className="rounded-r-full py-1 pl-1 pr-2 text-[#6c737a] transition hover:text-[#FF5000]"
+                    title={`Quitar ${b.name}`}
+                    aria-label={`Quitar ${b.name}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 )}
-                <span>{b.name}</span>
-              </button>
+              </div>
             )
           })}
 

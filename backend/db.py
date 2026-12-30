@@ -256,6 +256,15 @@ def init_db() -> None:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS ticker_meta (
+                    symbol TEXT PRIMARY KEY,
+                    meta_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS price_alerts (
                     id SERIAL PRIMARY KEY,
                     user_id INTEGER NOT NULL,
@@ -376,6 +385,15 @@ def init_db() -> None:
                 CREATE TABLE IF NOT EXISTS earnings_analyses (
                     cache_key TEXT PRIMARY KEY,
                     analysis_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ticker_meta (
+                    symbol TEXT PRIMARY KEY,
+                    meta_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
@@ -1052,27 +1070,19 @@ def list_benchmarks(user_id: int = 1) -> list[dict[str, str]]:
                 "SELECT symbol, name FROM user_benchmarks WHERE user_id = ? ORDER BY id ASC",
                 (user_id,),
             )
-        else:
-            # Ensure existing accounts automatically receive S&P 500 Total Return (^SP500TR)
-            existing_syms = {r["symbol"] for r in rows}
-            if "^SP500TR" not in existing_syms:
-                if is_postgres():
-                    conn.execute(
-                        "INSERT INTO user_benchmarks (user_id, symbol, name) VALUES (%s, %s, %s) ON CONFLICT (user_id, symbol) DO NOTHING",
-                        (user_id, "^SP500TR", "S&P 500 (c/ div)"),
-                    )
-                else:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO user_benchmarks (user_id, symbol, name) VALUES (?, ?, ?)",
-                        (user_id, "^SP500TR", "S&P 500 (c/ div)"),
-                    )
-                # Place right after ^GSPC so it sits naturally beside S&P 500
-                out = [{"symbol": r["symbol"], "name": r["name"]} for r in rows]
-                gspc_idx = next((i for i, b in enumerate(out) if b["symbol"] == "^GSPC"), -1)
-                insert_pos = gspc_idx + 1 if gspc_idx >= 0 else 0
-                out.insert(insert_pos, {"symbol": "^SP500TR", "name": "S&P 500 (c/ div)"})
-                return out
         return [{"symbol": r["symbol"], "name": r["name"]} for r in rows]
+
+
+def delete_benchmark(symbol: str, user_id: int = 1) -> bool:
+    clean_sym = symbol.upper().strip()
+    if not clean_sym:
+        return False
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM user_benchmarks WHERE user_id = ? AND symbol = ?",
+            (user_id, clean_sym),
+        )
+        return (cur.rowcount or 0) > 0
 
 
 def add_benchmark(symbol: str, name: str, user_id: int = 1) -> dict[str, str]:
@@ -1190,6 +1200,61 @@ def save_cached_earnings_analysis(cache_key: str, analysis: dict[str, Any]) -> N
                 """,
                 (cache_key, payload, now_iso),
             )
+
+
+def get_cached_ticker_meta(symbol: str) -> dict[str, str] | None:
+    clean_sym = symbol.upper().strip()
+    with get_conn() as conn:
+        row = _fetchone(
+            conn,
+            "SELECT meta_json FROM ticker_meta WHERE symbol = ?",
+            (clean_sym,),
+        )
+        if not row:
+            return None
+        try:
+            data = json.loads(row["meta_json"])
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items()}
+        except Exception:
+            return None
+    return None
+
+
+def save_cached_ticker_meta(symbol: str, meta: dict[str, str]) -> None:
+    clean_sym = symbol.upper().strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(meta, ensure_ascii=False)
+    with get_conn() as conn:
+        if is_postgres():
+            conn.execute(
+                """
+                INSERT INTO ticker_meta (symbol, meta_json, updated_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (symbol) DO UPDATE SET
+                    meta_json = EXCLUDED.meta_json,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (clean_sym, payload, now_iso),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ticker_meta (symbol, meta_json, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (clean_sym, payload, now_iso),
+            )
+
+
+def list_all_active_symbols() -> list[str]:
+    with get_conn() as conn:
+        rows = _fetchall(
+            conn,
+            "SELECT DISTINCT symbol FROM transactions WHERE type IN ('BUY', 'SELL') AND symbol != 'CASH'",
+            (),
+        )
+        return sorted({str(r["symbol"]).upper().strip() for r in rows if r.get("symbol")})
 
 
 # ---------------------------------------------------------------------------

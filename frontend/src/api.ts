@@ -167,6 +167,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ symbol, name }),
     }),
+  deleteBenchmark: (symbol: string) =>
+    request<{ deleted: boolean }>(`/api/benchmarks/${encodeURIComponent(symbol)}`, {
+      method: 'DELETE',
+    }),
   getSettings: () => request<Settings>('/api/settings'),
   updateSettings: (data: Partial<Settings>) =>
     request<Settings>('/api/settings', {

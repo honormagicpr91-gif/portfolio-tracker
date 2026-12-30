@@ -144,6 +144,7 @@ def require_user(request: Request) -> dict[str, Any]:
 @app.on_event("startup")
 def on_startup() -> None:
     db.init_db()
+    threading.Thread(target=_background_warm_cache, daemon=True).start()
 
 
 _ALERT_BG_LOCK = threading.Lock()
@@ -290,6 +291,19 @@ def _background_check_all_alerts() -> None:
         pass
 
 
+def _background_warm_cache() -> None:
+    try:
+        syms = db.list_all_active_symbols()
+        warm_syms = sorted(set(syms) | {"^GSPC", "SPY", "QQQ", "^DJI", "^VIX"})
+        if warm_syms:
+            market_data.get_quotes(warm_syms)
+            market_data.get_histories(warm_syms, timeframe="1Y")
+        market_data.get_fx_rate("MXN")
+        market_data.get_market_pulse()
+    except Exception:
+        pass
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     global _LAST_ALERT_BG_CHECK
@@ -299,6 +313,7 @@ def health() -> dict[str, Any]:
             if now - _LAST_ALERT_BG_CHECK >= _ALERT_BG_INTERVAL_SEC:
                 _LAST_ALERT_BG_CHECK = now
                 threading.Thread(target=_background_check_all_alerts, daemon=True).start()
+                threading.Thread(target=_background_warm_cache, daemon=True).start()
     return {
         "status": "ok",
         "database": "postgres" if db.is_postgres() else "sqlite",
@@ -1145,6 +1160,15 @@ def add_benchmark(
     if not payload.symbol.strip():
         raise HTTPException(status_code=400, detail="El símbolo es obligatorio")
     return db.add_benchmark(payload.symbol, payload.name, user_id=user["id"])
+
+
+@app.delete("/api/benchmarks/{symbol}")
+def delete_benchmark(
+    symbol: str,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    deleted = db.delete_benchmark(symbol, user_id=user["id"])
+    return {"deleted": deleted}
 
 
 @app.get("/api/settings")

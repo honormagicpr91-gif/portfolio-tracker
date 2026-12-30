@@ -232,6 +232,22 @@ export default function App() {
       setSettings(setRes)
       setPortfolios(listRes)
       setErrorMsg('')
+      try {
+        const snapKey = `pt_snap_v1_${currentUser.id}_${activePortfolioId}`
+        const prevRaw = localStorage.getItem(snapKey)
+        const prevSnap = prevRaw ? JSON.parse(prevRaw) : {}
+        localStorage.setItem(
+          snapKey,
+          JSON.stringify({
+            ...prevSnap,
+            portfolio: portRes,
+            benchmarks: benchRes,
+            savedAt: Date.now(),
+          }),
+        )
+      } catch {
+        // ignore storage quota errors
+      }
       loadAlerts()
       loadMarketPulse()
     } catch (err) {
@@ -251,6 +267,19 @@ export default function App() {
       const perf = await api.getPerformance(timeframe, selectedBenchmarks, activePortfolioId)
       if (reqId === perfReqIdRef.current) {
         setPerformance(perf)
+        if (timeframe === '1Y') {
+          try {
+            const snapKey = `pt_snap_v1_${currentUser.id}_${activePortfolioId}`
+            const prevRaw = localStorage.getItem(snapKey)
+            const prevSnap = prevRaw ? JSON.parse(prevRaw) : {}
+            localStorage.setItem(
+              snapKey,
+              JSON.stringify({ ...prevSnap, performance: perf, savedAt: Date.now() }),
+            )
+          } catch {
+            // ignore storage quota errors
+          }
+        }
       }
     } catch {
       // handled gracefully in chart empty state
@@ -263,7 +292,25 @@ export default function App() {
 
   useEffect(() => {
     if (currentUser && activePortfolioId) {
-      setLoadingPortfolio(true)
+      let hydrated = false
+      try {
+        const snapRaw = localStorage.getItem(`pt_snap_v1_${currentUser.id}_${activePortfolioId}`)
+        if (snapRaw) {
+          const snap = JSON.parse(snapRaw)
+          if (snap?.portfolio) {
+            setPortfolio(snap.portfolio)
+            if (snap.performance) setPerformance(snap.performance)
+            if (Array.isArray(snap.benchmarks)) setBenchmarks(snap.benchmarks)
+            setLoadingPortfolio(false)
+            hydrated = true
+          }
+        }
+      } catch {
+        // ignore malformed cache
+      }
+      if (!hydrated) {
+        setLoadingPortfolio(true)
+      }
       loadCore()
     }
   }, [currentUser, activePortfolioId, loadCore])
@@ -392,6 +439,12 @@ export default function App() {
     const added = await api.addBenchmark(symbol, name)
     setBenchmarks((prev) => (prev.some((b) => b.symbol === added.symbol) ? prev : [...prev, added]))
     setSelectedBenchmarks((prev) => (prev.includes(added.symbol) ? prev : [...prev, added.symbol]))
+  }
+
+  const handleDeleteBenchmark = async (symbol: string) => {
+    await api.deleteBenchmark(symbol)
+    setBenchmarks((prev) => prev.filter((b) => b.symbol !== symbol))
+    setSelectedBenchmarks((prev) => prev.filter((s) => s !== symbol))
   }
 
   const handleSeedDemo = async () => {
@@ -1179,6 +1232,7 @@ export default function App() {
                     onToggleBenchmark={handleToggleBenchmark}
                     availableBenchmarks={benchmarks}
                     onAddCustomBenchmark={handleAddCustomBenchmark}
+                    onDeleteBenchmark={handleDeleteBenchmark}
                     currency={currency}
                     accentColor={accentColor}
                   />
