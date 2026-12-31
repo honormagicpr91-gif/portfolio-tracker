@@ -103,14 +103,25 @@ function formatScrubDate(ts: string): string {
   if (!ts) return ''
   const datePart = ts.slice(0, 10)
   const timePart = ts.length > 10 ? ts.slice(11, 16) : ''
+  if (timePart) {
+    const utcDt = new Date(`${datePart}T${timePart}:00Z`)
+    if (!Number.isNaN(utcDt.getTime())) {
+      return utcDt.toLocaleString('es-MX', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    }
+  }
   const parsed = new Date(`${datePart}T12:00:00`)
   if (Number.isNaN(parsed.getTime())) return ts
-  const formatted = parsed.toLocaleDateString('es-MX', {
+  return parsed.toLocaleDateString('es-MX', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   })
-  return timePart ? `${formatted}, ${timePart}` : formatted
 }
 
 interface CustomTooltipProps {

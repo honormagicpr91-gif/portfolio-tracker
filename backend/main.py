@@ -752,8 +752,18 @@ def get_asset_detail(
 
     series: list[dict[str, Any]] = []
     if asset_hist:
-        base_asset = asset_hist[0]["close"]
-        base_bench: float | None = None
+        raw_prev = raw_quote.get("previous_close")
+        base_asset = (
+            float(raw_prev)
+            if (timeframe.upper() == "1D" and raw_prev is not None and float(raw_prev) > 0)
+            else asset_hist[0]["close"]
+        )
+        raw_bench_prev = (quotes.get(clean_bench) or {}).get("previous_close")
+        base_bench: float | None = (
+            float(raw_bench_prev)
+            if (timeframe.upper() == "1D" and raw_bench_prev is not None and float(raw_bench_prev) > 0)
+            else None
+        )
         for pt in asset_hist:
             ts = pt["ts"]
             close = pt["close"]
