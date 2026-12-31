@@ -78,10 +78,15 @@ export const api = {
     request<{ deleted: boolean }>(`/api/portfolios/${portfolioId}`, { method: 'DELETE' }),
   getPortfolio: (portfolioId?: number | null) =>
     request<PortfolioResponse>(withPid('/api/portfolio', portfolioId)),
-  getPerformance: (timeframe: string, benchmarks: string[], portfolioId?: number | null) =>
+  getPerformance: (
+    timeframe: string,
+    benchmarks: string[],
+    portfolioId?: number | null,
+    includePrePost = true,
+  ) =>
     request<PerformanceResponse>(
       withPid(
-        `/api/performance?timeframe=${encodeURIComponent(timeframe)}&benchmarks=${encodeURIComponent(benchmarks.join(','))}`,
+        `/api/performance?timeframe=${encodeURIComponent(timeframe)}&benchmarks=${encodeURIComponent(benchmarks.join(','))}&include_pre_post=${includePrePost}`,
         portfolioId,
       ),
     ),
@@ -104,10 +109,11 @@ export const api = {
     timeframe: string,
     benchmark: string,
     portfolioId?: number | null,
+    includePrePost = true,
   ) =>
     request<AssetDetailResponse>(
       withPid(
-        `/api/asset/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&benchmark=${encodeURIComponent(benchmark)}`,
+        `/api/asset/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&benchmark=${encodeURIComponent(benchmark)}&include_pre_post=${includePrePost}`,
         portfolioId,
       ),
     ),

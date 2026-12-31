@@ -736,6 +736,14 @@ def compute_performance_series(
             cumulative_dividends_usd += pr_usd
         tx_idx += 1
 
+    session_by_ts: dict[str, str] = {}
+    for sym, pts in histories.items():
+        for pt in pts:
+            if pt.get("session") and pt.get("ts"):
+                # Prefer 'regular' if multiple symbols disagree slightly, else first
+                if pt["ts"] not in session_by_ts or pt["session"] == "regular":
+                    session_by_ts[pt["ts"]] = str(pt["session"])
+
     series: list[dict[str, Any]] = []
 
     for ts in timestamps:
@@ -803,6 +811,8 @@ def compute_performance_series(
             "invested_capital": round(invested_val * fx_rate, 2),
             "total_pnl": round(total_pnl_usd * fx_rate, 2),
         }
+        if ts in session_by_ts:
+            point["session"] = session_by_ts[ts]
 
         for b_sym in benchmarks:
             b_price = _lookup_price_at_or_before(sym_maps.get(b_sym, {}), sym_keys.get(b_sym, []), ts)

@@ -507,6 +507,7 @@ def get_portfolio(
 def get_performance(
     timeframe: str = Query(default="1Y"),
     benchmarks: str = Query(default="^GSPC"),
+    include_pre_post: bool = Query(default=True),
     portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
@@ -523,7 +524,12 @@ def get_performance(
     all_symbols = sorted(set(asset_symbols) | set(bench_list))
     trade_dates = [t["date"] for t in txs if t["type"] in {"BUY", "SELL"} and t.get("date")]
     first_tx_date = min(trade_dates) if trade_dates else None
-    histories = market_data.get_histories(all_symbols, timeframe=timeframe, start_date=first_tx_date)
+    histories = market_data.get_histories(
+        all_symbols,
+        timeframe=timeframe,
+        start_date=first_tx_date,
+        include_pre_post=(include_pre_post and timeframe.upper() == "1D"),
+    )
     splits = market_data.get_splits(asset_symbols)
     dividends = market_data.get_dividends(asset_symbols)
     quotes = market_data.get_quotes(asset_symbols, finnhub_api_key=settings.get("finnhub_api_key", ""))
@@ -682,6 +688,7 @@ def get_asset_detail(
     symbol: str,
     timeframe: str = Query(default="1Y"),
     benchmark: str = Query(default="^GSPC"),
+    include_pre_post: bool = Query(default=True),
     portfolio_id: int | None = Query(default=None),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
@@ -699,7 +706,12 @@ def get_asset_detail(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     quotes = market_data.get_quotes([clean_sym, clean_bench], finnhub_api_key=settings.get("finnhub_api_key", ""))
     asset_start = "1990-01-01" if timeframe.upper() in {"ALL", "TODO", "MAX"} else None
-    histories = market_data.get_histories([clean_sym, clean_bench], timeframe=timeframe, start_date=asset_start)
+    histories = market_data.get_histories(
+        [clean_sym, clean_bench],
+        timeframe=timeframe,
+        start_date=asset_start,
+        include_pre_post=(include_pre_post and timeframe.upper() == "1D"),
+    )
     splits = market_data.get_splits([clean_sym])
     histories = portfolio_engine.normalize_histories_for_splits(histories, splits)
     to_usd_rates = market_data.get_to_usd_rates(_collect_currencies(txs, quotes))
@@ -719,6 +731,8 @@ def get_asset_detail(
         normalized_quote["price"] = round(float(normalized_quote["price"]) * quote_to_usd, 4)
     if normalized_quote.get("previous_close") is not None:
         normalized_quote["previous_close"] = round(float(normalized_quote["previous_close"]) * quote_to_usd, 4)
+    if normalized_quote.get("extended_price") is not None:
+        normalized_quote["extended_price"] = round(float(normalized_quote["extended_price"]) * quote_to_usd, 4)
 
     normalized_txs: list[dict[str, Any]] = []
     for tx in adjusted_txs:
@@ -748,14 +762,15 @@ def get_asset_detail(
                 base_bench = b_close
             asset_pct = ((close / base_asset) - 1.0) * 100.0 if base_asset else 0.0
             bench_pct = ((b_close / base_bench) - 1.0) * 100.0 if (b_close and base_bench) else None
-            series.append(
-                {
-                    "ts": ts,
-                    "price": round(close * quote_to_usd * fx_rate, 4),
-                    "asset_pct": round(asset_pct, 2),
-                    "benchmark_pct": round(bench_pct, 2) if bench_pct is not None else None,
-                }
-            )
+            pt_out: dict[str, Any] = {
+                "ts": ts,
+                "price": round(close * quote_to_usd * fx_rate, 4),
+                "asset_pct": round(asset_pct, 2),
+                "benchmark_pct": round(bench_pct, 2) if bench_pct is not None else None,
+            }
+            if pt.get("session"):
+                pt_out["session"] = pt["session"]
+            series.append(pt_out)
 
     return {
         "symbol": clean_sym,

@@ -104,6 +104,7 @@ export interface PerformancePoint {
   portfolio_value: number
   invested_capital: number
   total_pnl?: number
+  session?: 'pre' | 'regular' | 'post'
   [benchmarkSymbol: string]: number | string | null | undefined
 }
 
@@ -258,6 +259,8 @@ export interface AssetDetailResponse {
   quote: {
     price?: number
     previous_close?: number
+    extended_price?: number | null
+    extended_session?: 'pre' | 'post' | null
     name?: string
     sector?: string
     currency?: string
@@ -270,6 +273,7 @@ export interface AssetDetailResponse {
     price: number
     asset_pct: number
     benchmark_pct: number | null
+    session?: 'pre' | 'regular' | 'post'
   }>
   transactions: Transaction[]
   splits_applied?: SplitEvent[]

@@ -56,6 +56,7 @@ interface EnrichedPoint {
   price: number
   asset_pct: number
   benchmark_pct: number | null
+  session?: 'pre' | 'regular' | 'post'
   buys: Transaction[]
   sells: Transaction[]
 }
@@ -234,6 +235,7 @@ export const AssetDetailModal: React.FC<Props> = ({
   const [loading, setLoading] = useState(true)
   const [showTradeDots, setShowTradeDots] = useState(true)
   const [showBenchmark, setShowBenchmark] = useState(true)
+  const [includePrePost, setIncludePrePost] = useState(true)
   const [hoveredPoint, setHoveredPoint] = useState<EnrichedPoint | null>(null)
   const [selectedTxId, setSelectedTxId] = useState<number | null>(null)
   const [comparing, setComparing] = useState(false)
@@ -276,7 +278,7 @@ export const AssetDetailModal: React.FC<Props> = ({
     setDragStartIdx(null)
     setDragEndIdx(null)
     api
-      .getAssetDetail(symbol, timeframe, benchmark, portfolioId)
+      .getAssetDetail(symbol, timeframe, benchmark, portfolioId, includePrePost)
       .then((res) => {
         if (active) setDetail(res)
       })
@@ -286,7 +288,7 @@ export const AssetDetailModal: React.FC<Props> = ({
     return () => {
       active = false
     }
-  }, [symbol, timeframe, benchmark, portfolioId])
+  }, [symbol, timeframe, benchmark, portfolioId, includePrePost])
 
   const benchmarkLabel = benchmark === '^GSPC' ? 'S&P 500' : benchmark
 
@@ -391,6 +393,48 @@ export const AssetDetailModal: React.FC<Props> = ({
           : pt.benchmark_pct,
     }))
   }, [enrichedSeries, zoomRange])
+
+  const hasExtendedSessions = useMemo(
+    () =>
+      timeframe === '1D' &&
+      visibleSeries.some((p) => p.session === 'pre' || p.session === 'post'),
+    [timeframe, visibleSeries],
+  )
+
+  const chartSeries = useMemo(() => {
+    if (!hasExtendedSessions) return visibleSeries
+    return visibleSeries.map((pt, idx) => {
+      const prev = visibleSeries[idx - 1]
+      const next = visibleSeries[idx + 1]
+      const sess = pt.session ?? 'regular'
+      const isPre =
+        sess === 'pre' ||
+        (sess === 'regular' && (prev?.session === 'pre' || next?.session === 'pre'))
+      const isPost =
+        sess === 'post' ||
+        (sess === 'regular' && (prev?.session === 'post' || next?.session === 'post'))
+      return {
+        ...pt,
+        _reg_pct: sess === 'regular' ? pt.asset_pct : null,
+        _pre_pct: isPre ? pt.asset_pct : null,
+        _post_pct: isPost ? pt.asset_pct : null,
+      }
+    })
+  }, [visibleSeries, hasExtendedSessions])
+
+  const preSpan = useMemo(() => {
+    if (!hasExtendedSessions) return null
+    const pts = visibleSeries.filter((p) => p.session === 'pre')
+    if (pts.length < 2) return null
+    return { x1: pts[0].ts, x2: pts[pts.length - 1].ts }
+  }, [hasExtendedSessions, visibleSeries])
+
+  const postSpan = useMemo(() => {
+    if (!hasExtendedSessions) return null
+    const pts = visibleSeries.filter((p) => p.session === 'post')
+    if (pts.length < 2) return null
+    return { x1: pts[0].ts, x2: pts[pts.length - 1].ts }
+  }, [hasExtendedSessions, visibleSeries])
 
   const last = visibleSeries[visibleSeries.length - 1]
   const firstVisible = visibleSeries[0]
@@ -518,7 +562,15 @@ export const AssetDetailModal: React.FC<Props> = ({
         ? computedDayPct
         : last?.asset_pct ?? computedDayPct
   const displayedCaption = hoveredPoint
-    ? formatScrubDate(hoveredPoint.ts)
+    ? `${formatScrubDate(hoveredPoint.ts)}${
+        hoveredPoint.session === 'pre'
+          ? ' · Pre-mercado'
+          : hoveredPoint.session === 'post'
+            ? ' · Post-mercado'
+            : hoveredPoint.session === 'regular' && timeframe === '1D'
+              ? ' · Mercado regular'
+              : ''
+      }`
     : zoomRange !== null && firstVisible && last
       ? `Zoom: ${formatScrubDate(firstVisible.ts)} – ${formatScrubDate(last.ts)}`
       : activeTfMeta.caption
@@ -733,6 +785,33 @@ export const AssetDetailModal: React.FC<Props> = ({
                 </span>
               )}
             </div>
+            {detail?.quote?.extended_price &&
+              detail.quote.extended_price > 0 &&
+              detail.quote.price &&
+              detail.quote.price > 0 && (() => {
+                const rawUsd = detail.quote.price
+                const fx =
+                  position && rawUsd > 0 ? position.current_price / rawUsd : 1
+                const extDisp = detail.quote.extended_price * fx
+                const extPct = ((detail.quote.extended_price / rawUsd) - 1) * 100
+                const extUp = extPct >= 0
+                return (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417] px-2.5 py-0.5 text-[11px] tabular-nums">
+                    <span className="font-semibold text-[#8c939a]">
+                      {detail.quote.extended_session === 'pre' ? 'Pre-market:' : 'Post-market:'}
+                    </span>
+                    <span className="font-bold text-white">
+                      {formatCurrency(extDisp, currency)}
+                    </span>
+                    <span
+                      className="font-semibold"
+                      style={{ color: extUp ? '#00C805' : '#FF5000' }}
+                    >
+                      ({formatPct(extPct)})
+                    </span>
+                  </div>
+                )
+              })()}
             {detail?.earnings?.earnings_date && (
               <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[#26292e] bg-[#121417] px-3 py-1 text-[11px] text-[#d4d8dd]">
                 <Calendar className="h-3.5 w-3.5 text-[#fbbf24]" />
@@ -1161,7 +1240,7 @@ export const AssetDetailModal: React.FC<Props> = ({
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
-                data={visibleSeries}
+                data={chartSeries}
                 margin={{ top: 14, right: 12, left: 12, bottom: 10 }}
                 onMouseDown={(state) => {
                   const idx =
@@ -1203,6 +1282,12 @@ export const AssetDetailModal: React.FC<Props> = ({
                 <XAxis dataKey="ts" hide />
                 <YAxis domain={yDomain} hide />
                 <ReferenceLine y={0} stroke="#434950" strokeDasharray="2 4" />
+                {preSpan && (
+                  <ReferenceArea x1={preSpan.x1} x2={preSpan.x2} fill="#ffffff" fillOpacity={0.03} />
+                )}
+                {postSpan && (
+                  <ReferenceArea x1={postSpan.x1} x2={postSpan.x2} fill="#ffffff" fillOpacity={0.03} />
+                )}
                 {dragStartIdx !== null &&
                   dragEndIdx !== null &&
                   dragStartIdx !== dragEndIdx &&
@@ -1248,15 +1333,52 @@ export const AssetDetailModal: React.FC<Props> = ({
                     isAnimationActive={false}
                   />
                 )}
-                <Line
-                  type="monotone"
-                  dataKey="asset_pct"
-                  stroke={accentColor}
-                  strokeWidth={2}
-                  dot={renderTradeDot}
-                  activeDot={{ r: 5, fill: accentColor, stroke: '#000000', strokeWidth: 2 }}
-                  isAnimationActive={false}
-                />
+                {hasExtendedSessions ? (
+                  <>
+                    <Line
+                      type="monotone"
+                      dataKey="_pre_pct"
+                      stroke={accentColor}
+                      strokeWidth={1.7}
+                      strokeDasharray="3 3"
+                      strokeOpacity={0.62}
+                      dot={false}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="_post_pct"
+                      stroke={accentColor}
+                      strokeWidth={1.7}
+                      strokeDasharray="3 3"
+                      strokeOpacity={0.62}
+                      dot={false}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="_reg_pct"
+                      stroke={accentColor}
+                      strokeWidth={2.2}
+                      dot={renderTradeDot}
+                      activeDot={{ r: 5, fill: accentColor, stroke: '#000000', strokeWidth: 2 }}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                  </>
+                ) : (
+                  <Line
+                    type="monotone"
+                    dataKey="asset_pct"
+                    stroke={accentColor}
+                    strokeWidth={2}
+                    dot={renderTradeDot}
+                    activeDot={{ r: 5, fill: accentColor, stroke: '#000000', strokeWidth: 2 }}
+                    isAnimationActive={false}
+                  />
+                )}
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -1288,6 +1410,21 @@ export const AssetDetailModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center justify-end gap-3 pb-2 text-xs">
+            {timeframe === '1D' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIncludePrePost((v) => !v)}
+                  className={`font-semibold transition ${
+                    includePrePost ? 'text-[#00C805]' : 'text-[#6c737a] hover:text-white'
+                  }`}
+                  title="Mostrar Pre-market y Post-market en gráfica 1D"
+                >
+                  Extendida {includePrePost ? 'ON' : 'OFF'}
+                </button>
+                <span className="text-[#26292e]">|</span>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setShowBenchmark((v) => !v)}

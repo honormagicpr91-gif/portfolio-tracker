@@ -257,6 +257,7 @@ export default function App() {
     }
   }, [currentUser, activePortfolioId, loadAlerts, loadMarketPulse])
 
+  const [includePrePost, setIncludePrePost] = useState(true)
   const perfReqIdRef = useRef(0)
 
   const loadPerformance = useCallback(async () => {
@@ -264,7 +265,12 @@ export default function App() {
     const reqId = ++perfReqIdRef.current
     setLoadingPerf(true)
     try {
-      const perf = await api.getPerformance(timeframe, selectedBenchmarks, activePortfolioId)
+      const perf = await api.getPerformance(
+        timeframe,
+        selectedBenchmarks,
+        activePortfolioId,
+        includePrePost,
+      )
       if (reqId === perfReqIdRef.current) {
         setPerformance(perf)
         if (timeframe === '1Y') {
@@ -288,7 +294,7 @@ export default function App() {
         setLoadingPerf(false)
       }
     }
-  }, [currentUser, activePortfolioId, timeframe, selectedBenchmarks])
+  }, [currentUser, activePortfolioId, timeframe, selectedBenchmarks, includePrePost])
 
   useEffect(() => {
     if (currentUser && activePortfolioId) {
@@ -1233,6 +1239,8 @@ export default function App() {
                     availableBenchmarks={benchmarks}
                     onAddCustomBenchmark={handleAddCustomBenchmark}
                     onDeleteBenchmark={handleDeleteBenchmark}
+                    includePrePost={includePrePost}
+                    onTogglePrePost={() => setIncludePrePost((v) => !v)}
                     currency={currency}
                     accentColor={accentColor}
                   />

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import {
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -43,6 +44,8 @@ interface Props {
   availableBenchmarks: BenchmarkItem[]
   onAddCustomBenchmark: (symbol: string, name: string) => Promise<void>
   onDeleteBenchmark?: (symbol: string) => Promise<void> | void
+  includePrePost?: boolean
+  onTogglePrePost?: () => void
   currency: string
   accentColor: string
 }
@@ -132,6 +135,8 @@ export const PerformanceChart: React.FC<Props> = ({
   availableBenchmarks,
   onAddCustomBenchmark,
   onDeleteBenchmark,
+  includePrePost = true,
+  onTogglePrePost,
   currency,
   accentColor,
 }) => {
@@ -145,6 +150,44 @@ export const PerformanceChart: React.FC<Props> = ({
   }, [timeframe, performance])
 
   const series = performance?.series ?? []
+  const hasExtendedSessions = useMemo(
+    () =>
+      timeframe === '1D' &&
+      series.some((p) => p.session === 'pre' || p.session === 'post'),
+    [timeframe, series],
+  )
+
+  const chartData = useMemo(() => {
+    if (!hasExtendedSessions) return series
+    return series.map((pt, idx) => {
+      const prev = series[idx - 1]
+      const next = series[idx + 1]
+      const val = chartMode === 'value' ? pt.portfolio_value : pt.portfolio_pct
+      const sess = pt.session ?? 'regular'
+      const isPre = sess === 'pre' || (sess === 'regular' && (prev?.session === 'pre' || next?.session === 'pre'))
+      const isPost = sess === 'post' || (sess === 'regular' && (prev?.session === 'post' || next?.session === 'post'))
+      return {
+        ...pt,
+        _reg: sess === 'regular' ? val : null,
+        _pre: isPre ? val : null,
+        _post: isPost ? val : null,
+      }
+    })
+  }, [series, hasExtendedSessions, chartMode])
+
+  const preSpan = useMemo(() => {
+    if (!hasExtendedSessions) return null
+    const pts = series.filter((p) => p.session === 'pre')
+    if (pts.length < 2) return null
+    return { x1: pts[0].ts, x2: pts[pts.length - 1].ts }
+  }, [hasExtendedSessions, series])
+
+  const postSpan = useMemo(() => {
+    if (!hasExtendedSessions) return null
+    const pts = series.filter((p) => p.session === 'post')
+    if (pts.length < 2) return null
+    return { x1: pts[0].ts, x2: pts[pts.length - 1].ts }
+  }, [hasExtendedSessions, series])
   const metrics = performance?.metrics
   const primaryBench = selectedBenchmarks[0] ?? '^GSPC'
   const primaryBenchName =
@@ -177,7 +220,15 @@ export const PerformanceChart: React.FC<Props> = ({
         value: hoveredPoint.portfolio_value,
         deltaDollar,
         deltaPct: hoveredPoint.portfolio_pct,
-        caption: formatScrubDate(hoveredPoint.ts),
+        caption: `${formatScrubDate(hoveredPoint.ts)}${
+          hoveredPoint.session === 'pre'
+            ? ' · Pre-mercado'
+            : hoveredPoint.session === 'post'
+              ? ' · Post-mercado'
+              : hoveredPoint.session === 'regular' && timeframe === '1D'
+                ? ' · Mercado regular'
+                : ''
+        }`,
         isScrubbing: true,
       }
     }
@@ -375,7 +426,7 @@ export const PerformanceChart: React.FC<Props> = ({
           <div className={`h-full w-full transition-opacity duration-150 ${loading ? 'opacity-50' : 'opacity-100'}`}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
-              data={series}
+              data={chartData}
               margin={{ top: 14, right: 6, left: 6, bottom: 10 }}
               onMouseMove={(state) => {
                 const payload = state?.activePayload?.[0]?.payload as PerformancePoint | undefined
@@ -400,6 +451,12 @@ export const PerformanceChart: React.FC<Props> = ({
                 strokeDasharray="2 4"
                 strokeWidth={1}
               />
+              {preSpan && (
+                <ReferenceArea x1={preSpan.x1} x2={preSpan.x2} fill="#ffffff" fillOpacity={0.03} />
+              )}
+              {postSpan && (
+                <ReferenceArea x1={postSpan.x1} x2={postSpan.x2} fill="#ffffff" fillOpacity={0.03} />
+              )}
               <Tooltip
                 cursor={{ stroke: '#525860', strokeWidth: 1 }}
                 content={
@@ -413,20 +470,28 @@ export const PerformanceChart: React.FC<Props> = ({
               />
 
               {chartMode === 'value' ? (
-                <Line
-                  type="linear"
-                  dataKey="portfolio_value"
-                  stroke={liveStrokeColor}
-                  strokeWidth={2}
-                  dot={false}
-                  activeDot={{
-                    r: 5,
-                    fill: liveStrokeColor,
-                    stroke: '#000000',
-                    strokeWidth: 2,
-                  }}
-                  isAnimationActive={false}
-                />
+                hasExtendedSessions ? (
+                  <>
+                    <Line type="linear" dataKey="_pre" stroke={liveStrokeColor} strokeWidth={1.7} strokeDasharray="3 3" strokeOpacity={0.6} dot={false} connectNulls={false} isAnimationActive={false} />
+                    <Line type="linear" dataKey="_post" stroke={liveStrokeColor} strokeWidth={1.7} strokeDasharray="3 3" strokeOpacity={0.6} dot={false} connectNulls={false} isAnimationActive={false} />
+                    <Line type="linear" dataKey="_reg" stroke={liveStrokeColor} strokeWidth={2.1} dot={false} activeDot={{ r: 5, fill: liveStrokeColor, stroke: '#000000', strokeWidth: 2 }} connectNulls={false} isAnimationActive={false} />
+                  </>
+                ) : (
+                  <Line
+                    type="linear"
+                    dataKey="portfolio_value"
+                    stroke={liveStrokeColor}
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{
+                      r: 5,
+                      fill: liveStrokeColor,
+                      stroke: '#000000',
+                      strokeWidth: 2,
+                    }}
+                    isAnimationActive={false}
+                  />
+                )
               ) : (
                 <>
                   {selectedBenchmarks.map((bSym, idx) => (
@@ -444,21 +509,29 @@ export const PerformanceChart: React.FC<Props> = ({
                       isAnimationActive={false}
                     />
                   ))}
-                  <Line
-                    type="linear"
-                    dataKey="portfolio_pct"
-                    name="portfolio_pct"
-                    stroke={liveStrokeColor}
-                    strokeWidth={2.2}
-                    dot={false}
-                    activeDot={{
-                      r: 5,
-                      fill: liveStrokeColor,
-                      stroke: '#000000',
-                      strokeWidth: 2,
-                    }}
-                    isAnimationActive={false}
-                  />
+                  {hasExtendedSessions ? (
+                    <>
+                      <Line type="linear" dataKey="_pre" name="pre_pct" stroke={liveStrokeColor} strokeWidth={1.7} strokeDasharray="3 3" strokeOpacity={0.6} dot={false} connectNulls={false} isAnimationActive={false} />
+                      <Line type="linear" dataKey="_post" name="post_pct" stroke={liveStrokeColor} strokeWidth={1.7} strokeDasharray="3 3" strokeOpacity={0.6} dot={false} connectNulls={false} isAnimationActive={false} />
+                      <Line type="linear" dataKey="_reg" name="portfolio_pct" stroke={liveStrokeColor} strokeWidth={2.2} dot={false} activeDot={{ r: 5, fill: liveStrokeColor, stroke: '#000000', strokeWidth: 2 }} connectNulls={false} isAnimationActive={false} />
+                    </>
+                  ) : (
+                    <Line
+                      type="linear"
+                      dataKey="portfolio_pct"
+                      name="portfolio_pct"
+                      stroke={liveStrokeColor}
+                      strokeWidth={2.2}
+                      dot={false}
+                      activeDot={{
+                        r: 5,
+                        fill: liveStrokeColor,
+                        stroke: '#000000',
+                        strokeWidth: 2,
+                      }}
+                      isAnimationActive={false}
+                    />
+                  )}
                 </>
               )}
             </LineChart>
@@ -496,6 +569,21 @@ export const PerformanceChart: React.FC<Props> = ({
 
         {/* Clean mode switch */}
         <div className="flex items-center justify-end gap-3 pb-2 text-[12px] font-semibold">
+          {timeframe === '1D' && onTogglePrePost && (
+            <>
+              <button
+                type="button"
+                onClick={onTogglePrePost}
+                className={`transition ${
+                  includePrePost ? 'text-[#00C805]' : 'text-[#8c939a] hover:text-white'
+                }`}
+                title="Mostrar Pre-market y Post-market en gráfica 1D"
+              >
+                Extendida {includePrePost ? 'ON' : 'OFF'}
+              </button>
+              <span className="text-[#26292e]">|</span>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setChartMode('pct')}

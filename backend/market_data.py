@@ -417,11 +417,25 @@ def _fetch_single_quote_v8(sym: str, finnhub_api_key: str = "") -> dict[str, Any
 
     meta = _build_metadata(sym, v8_meta=v8_meta)
     market_state = _detect_trading_session(v8_meta) if v8_meta else meta["market_state"]
+    pre_px = _clean_float((v8_meta or {}).get("preMarketPrice"))
+    post_px = _clean_float((v8_meta or {}).get("postMarketPrice"))
+    extended_price: float | None = None
+    extended_session: str | None = None
+    if market_state == "PRE" and pre_px and pre_px > 0:
+        extended_price = pre_px
+        extended_session = "pre"
+    elif market_state in {"POST", "POSTPOST"} and post_px and post_px > 0:
+        extended_price = post_px
+        extended_session = "post"
+
     return {
         "price": price,
         "previous_close": prev_close if (prev_close and prev_close > 0) else price,
+        "extended_price": extended_price,
+        "extended_session": extended_session,
         "name": meta["name"],
         "sector": meta["sector"],
+        "industry": meta.get("industry", ""),
         "currency": meta["currency"],
         "market_state": market_state,
         "country": meta["country"],
@@ -562,12 +576,23 @@ def _timeframe_params(timeframe: str) -> tuple[str, str]:
     return mapping.get(tf, ("1y", "1d"))
 
 
-def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: bool, tf: str) -> list[dict[str, Any]]:
+def _fetch_yahoo_v8_chart(
+    sym: str,
+    period: str,
+    interval: str,
+    is_intraday: bool,
+    tf: str,
+    include_pre_post: bool = False,
+) -> list[dict[str, Any]]:
     """Direct Yahoo v8 chart API fetch (fast pooled HTTP, never hangs like yf.download)."""
     try:
+        params: dict[str, str] = {"range": period, "interval": interval}
+        if include_pre_post and tf == "1D":
+            params["includePrePost"] = "true"
+            params["interval"] = "5m"
         resp = _HTTP_CLIENT.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-            params={"range": period, "interval": interval},
+            params=params,
             timeout=6.0,
         )
         if resp.status_code != 200:
@@ -575,6 +600,17 @@ def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: boo
         result = (resp.json().get("chart", {}).get("result") or [None])[0]
         if not result:
             return []
+        meta = result.get("meta") or {}
+        ctp = meta.get("currentTradingPeriod") or {}
+        pre_p = ctp.get("pre") or {}
+        reg_p = ctp.get("regular") or {}
+        post_p = ctp.get("post") or {}
+        pre_s, pre_e = pre_p.get("start"), pre_p.get("end")
+        reg_s, reg_e = reg_p.get("start"), reg_p.get("end")
+        post_s, post_e = post_p.get("start"), post_p.get("end")
+        gmtoffset = int(reg_p.get("gmtoffset") if reg_p.get("gmtoffset") is not None else -18000)
+        market_tz = timezone(timedelta(seconds=gmtoffset))
+
         timestamps = result.get("timestamp") or []
         indicators = result.get("indicators") or {}
         close_list = (indicators.get("quote") or [{}])[0].get("close") or []
@@ -586,11 +622,37 @@ def _fetch_yahoo_v8_chart(sym: str, period: str, interval: str, is_intraday: boo
                 continue
             dt = datetime.fromtimestamp(ts_epoch, tz=timezone.utc)
             ts_str = dt.strftime("%Y-%m-%d %H:%M") if is_intraday else dt.strftime("%Y-%m-%d")
-            points.append({"ts": ts_str, "close": round(c, 4)})
+            pt: dict[str, Any] = {"ts": ts_str, "close": round(c, 4)}
+            if include_pre_post and tf == "1D":
+                local_dt = dt.astimezone(market_tz)
+                pt["_local_day"] = local_dt.strftime("%Y-%m-%d")
+                if isinstance(reg_s, (int, float)) and isinstance(reg_e, (int, float)) and reg_s <= ts_epoch < reg_e:
+                    pt["session"] = "regular"
+                elif isinstance(pre_s, (int, float)) and isinstance(pre_e, (int, float)) and pre_s <= ts_epoch < pre_e:
+                    pt["session"] = "pre"
+                elif isinstance(post_s, (int, float)) and isinstance(post_e, (int, float)) and post_s <= ts_epoch <= post_e:
+                    pt["session"] = "post"
+                else:
+                    hhmm = local_dt.hour * 100 + local_dt.minute
+                    if hhmm < 930:
+                        pt["session"] = "pre"
+                    elif hhmm < 1600:
+                        pt["session"] = "regular"
+                    else:
+                        pt["session"] = "post"
+            points.append(pt)
 
         if tf == "1D" and points:
-            last_day = points[-1]["ts"][:10]
-            points = [p for p in points if p["ts"][:10] == last_day]
+            if include_pre_post and "_local_day" in points[-1]:
+                last_day = points[-1]["_local_day"]
+                points = [
+                    {k: v for k, v in p.items() if k != "_local_day"}
+                    for p in points
+                    if p.get("_local_day") == last_day
+                ]
+            else:
+                last_day = points[-1]["ts"][:10]
+                points = [p for p in points if p["ts"][:10] == last_day]
         elif tf in {"1W", "1S"} and points:
             cutoff = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
             filtered = [p for p in points if p["ts"][:10] >= cutoff]
@@ -891,6 +953,7 @@ def get_histories(
     symbols: list[str],
     timeframe: str = "1Y",
     start_date: str | None = None,
+    include_pre_post: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """
     Fetch aligned historical close price series concurrently via Yahoo v8 API.
@@ -910,10 +973,11 @@ def get_histories(
 
     if is_intraday:
         ttl = _history_ttl(tf)
+        cache_tf = "1D_EXT" if (tf == "1D" and include_pre_post) else tf
         missing: list[str] = []
         with _CACHE_LOCK:
             for sym in clean_symbols:
-                cached = _HISTORY_CACHE.get((sym, tf))
+                cached = _HISTORY_CACHE.get((sym, cache_tf))
                 if cached and now - cached[0] < ttl:
                     histories[sym] = cached[1]
                 else:
@@ -924,7 +988,14 @@ def get_histories(
             min_points = 2 if tf == "1D" else 5
 
             def _fetch_intraday(sym: str) -> tuple[str, list[dict[str, Any]]]:
-                pts = _fetch_yahoo_v8_chart(sym, period, interval, True, tf)
+                pts = _fetch_yahoo_v8_chart(
+                    sym,
+                    period,
+                    interval,
+                    True,
+                    tf,
+                    include_pre_post=(tf == "1D" and include_pre_post),
+                )
                 if len(pts) < min_points:
                     proxy_pts = _fetch_scaled_proxy_history(sym, period, interval, True, tf, pts)
                     if len(proxy_pts) > len(pts):
@@ -936,7 +1007,7 @@ def get_histories(
                     histories[sym] = pts
                     with _CACHE_LOCK:
                         cache_ts = time.time() if len(pts) >= min_points else (time.time() - ttl + 60.0)
-                        _HISTORY_CACHE[(sym, tf)] = (cache_ts, pts)
+                        _HISTORY_CACHE[(sym, cache_tf)] = (cache_ts, pts)
         return histories
 
     # Daily timeframes: unified per-symbol daily cache with period1/period2 exact 1d bars
