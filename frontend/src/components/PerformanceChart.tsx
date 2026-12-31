@@ -18,6 +18,7 @@ import type {
   Timeframe,
 } from '../types'
 import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 
 const TIMEFRAMES: Array<{ id: Timeframe; label: string; caption: string }> = [
   { id: '1D', label: '1D', caption: 'Hoy' },
@@ -155,6 +156,7 @@ export const PerformanceChart: React.FC<Props> = ({
   const [hoveredPoint, setHoveredPoint] = useState<PerformancePoint | null>(null)
   const [customTicker, setCustomTicker] = useState('')
   const [addingBench, setAddingBench] = useState(false)
+  const { maskMoney } = usePrivacy()
 
   useEffect(() => {
     setHoveredPoint(null)
@@ -338,11 +340,11 @@ export const PerformanceChart: React.FC<Props> = ({
         </div>
         <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <div className="text-[32px] font-bold leading-[1.08] tracking-[-0.03em] text-white tabular-nums sm:text-[42px]">
-            {formatCurrency(heroDisplay.value, currency)}
+            {maskMoney(formatCurrency(heroDisplay.value, currency))}
           </div>
           {showMxnMirror && (
             <span className="text-[14px] font-medium text-[#8c939a] tabular-nums sm:text-[16px]">
-              ≈ {formatCurrency(heroDisplay.value * usdToMxn, 'MXN')}
+              ≈ {maskMoney(formatCurrency(heroDisplay.value * usdToMxn, 'MXN'))}
             </span>
           )}
         </div>
@@ -350,11 +352,11 @@ export const PerformanceChart: React.FC<Props> = ({
         {/* Primary Period Return Line */}
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] tabular-nums">
           <span className="font-semibold" style={{ color: liveStrokeColor }}>
-            {formatSignedCurrency(heroDisplay.deltaDollar, currency)} ({formatPct(heroDisplay.deltaPct)})
+            {maskMoney(formatSignedCurrency(heroDisplay.deltaDollar, currency))} ({formatPct(heroDisplay.deltaPct)})
           </span>
           {showMxnMirror && (
             <span className="text-[12px] font-medium text-[#9ba3ab]">
-              · ≈ {formatSignedCurrency(heroDisplay.deltaDollar * usdToMxn, 'MXN')}
+              · ≈ {maskMoney(formatSignedCurrency(heroDisplay.deltaDollar * usdToMxn, 'MXN'))}
             </span>
           )}
           <span className="text-[#8c939a]">{heroDisplay.caption}</span>
@@ -368,11 +370,11 @@ export const PerformanceChart: React.FC<Props> = ({
                 className="font-semibold"
                 style={{ color: summary.day_pnl >= 0 ? '#00C805' : '#FF5000' }}
               >
-                {formatSignedCurrency(summary.day_pnl, currency)} ({formatPct(summary.day_pnl_pct)})
+                {maskMoney(formatSignedCurrency(summary.day_pnl, currency))} ({formatPct(summary.day_pnl_pct)})
               </strong>
               {showMxnMirror && (
                 <span className="ml-1 text-[11px] text-[#9ba3ab]">
-                  (≈ {formatSignedCurrency(summary.day_pnl * usdToMxn, 'MXN')})
+                  (≈ {maskMoney(formatSignedCurrency(summary.day_pnl * usdToMxn, 'MXN'))})
                 </span>
               )}{' '}
               Hoy

@@ -3,6 +3,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { Layers } from 'lucide-react'
 import type { Position } from '../types'
 import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 import { CompanyLogo } from './CompanyLogo'
 
 interface Props {
@@ -154,6 +155,7 @@ export const SectorExposureCard: React.FC<Props> = ({
   const [mode, setMode] = useState<GroupingMode>('sector')
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null)
   const [hoveredGroup, setHoveredGroup] = useState<string | null>(null)
+  const { maskMoney } = usePrivacy()
 
   const { groups, totalValue } = useMemo(() => {
     const total = positions.reduce((acc, p) => acc + Math.max(0, p.market_value), 0)
@@ -295,7 +297,7 @@ export const SectorExposureCard: React.FC<Props> = ({
                     <div className="rounded-md border border-[#26292e] bg-[#0b0d0f]/95 px-3 py-2 text-xs shadow-xl">
                       <div className="font-bold text-white">{g.name}</div>
                       <div className="mt-0.5 text-[#d4d8dd] tabular-nums">
-                        {formatCurrency(g.marketValue, currency)} · {g.weightPct.toFixed(1)}%
+                        {maskMoney(formatCurrency(g.marketValue, currency))} · {g.weightPct.toFixed(1)}%
                       </div>
                     </div>
                   )
@@ -309,7 +311,7 @@ export const SectorExposureCard: React.FC<Props> = ({
               {activeBucket ? activeBucket.name : 'Total invertido'}
             </span>
             <span className="mt-0.5 text-base font-bold text-white tabular-nums sm:text-lg">
-              {formatCurrency(activeBucket ? activeBucket.marketValue : totalValue, currency)}
+              {maskMoney(formatCurrency(activeBucket ? activeBucket.marketValue : totalValue, currency))}
             </span>
             <span className="text-[11px] font-semibold text-[#00C805] tabular-nums">
               {activeBucket
@@ -357,10 +359,10 @@ export const SectorExposureCard: React.FC<Props> = ({
                         className="hidden text-[11px] font-medium sm:inline"
                         style={{ color: isUp ? '#00C805' : '#FF5000' }}
                       >
-                        {formatSignedCurrency(g.unrealizedPnl, currency)} ({formatPct(g.unrealizedPct)})
+                        {maskMoney(formatSignedCurrency(g.unrealizedPnl, currency))} ({formatPct(g.unrealizedPct)})
                       </span>
                       <span className="font-bold text-white">
-                        {formatCurrency(g.marketValue, currency)}
+                        {maskMoney(formatCurrency(g.marketValue, currency))}
                       </span>
                       <span className="w-11 text-right text-xs font-semibold text-[#d4d8dd]">
                         {g.weightPct.toFixed(1)}%

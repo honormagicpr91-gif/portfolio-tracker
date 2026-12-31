@@ -9,6 +9,8 @@ import {
   ChevronUp,
   Clock,
   Database,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   LogOut,
   Pencil,
@@ -28,6 +30,7 @@ import { AssetDetailModal } from './components/AssetDetailModal'
 import { AuthScreen } from './components/AuthScreen'
 import { ImportModal } from './components/ImportModal'
 import { MarketPulseBar } from './components/MarketPulseBar'
+import { usePrivacy } from './context/PrivacyContext'
 import { PerformanceChart } from './components/PerformanceChart'
 import { PositionsTable } from './components/PositionsTable'
 import { SettingsModal } from './components/SettingsModal'
@@ -258,6 +261,7 @@ export default function App() {
   }, [currentUser, activePortfolioId, loadAlerts, loadMarketPulse])
 
   const [includePrePost, setIncludePrePost] = useState(true)
+  const { privacyMode, togglePrivacy, maskMoney } = usePrivacy()
   const perfReqIdRef = useRef(0)
 
   const loadPerformance = useCallback(async () => {
@@ -949,6 +953,20 @@ export default function App() {
             <div className="flex items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
+                onClick={togglePrivacy}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition ${
+                  privacyMode
+                    ? 'bg-[#00C805]/15 text-[#00C805]'
+                    : 'text-[#9ba3ab] hover:bg-[#1a1d21] hover:text-white'
+                }`}
+                title={privacyMode ? 'Mostrar cantidades de cartera' : 'Ocultar cantidades (Modo privacidad)'}
+                aria-label={privacyMode ? 'Mostrar cantidades' : 'Ocultar cantidades'}
+              >
+                {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setAlertPreset(null)
                   setAlertsModalOpen(true)
@@ -1262,7 +1280,7 @@ export default function App() {
                             className="font-semibold"
                             style={{ color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000' }}
                           >
-                            {formatSignedCurrency(summary.unrealized_pnl, currency)} (
+                            {maskMoney(formatSignedCurrency(summary.unrealized_pnl, currency))} (
                             {formatPct(summary.unrealized_pct)})
                           </strong>
                           {' · '}
@@ -1271,14 +1289,14 @@ export default function App() {
                             className="font-semibold"
                             style={{ color: summary.total_return >= 0 ? '#00C805' : '#FF5000' }}
                           >
-                            {formatSignedCurrency(summary.total_return, currency)}
+                            {maskMoney(formatSignedCurrency(summary.total_return, currency))}
                           </strong>
                           {summary.total_dividends > 0 && (
                             <>
                               {' · '}
                               Dividendos:{' '}
                               <strong className="font-semibold text-[#00C805]">
-                                +{formatCurrency(summary.total_dividends, currency)}
+                                {privacyMode ? '••••••' : `+${formatCurrency(summary.total_dividends, currency)}`}
                               </strong>
                             </>
                           )}
@@ -1293,7 +1311,7 @@ export default function App() {
                                     (summary.mxn_funding_pnl ?? 0) >= 0 ? '#00C805' : '#FF5000',
                                 }}
                               >
-                                {formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN')} (
+                                {maskMoney(formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN'))} (
                                 {formatPct(summary.mxn_funding_pnl_pct ?? 0)})
                               </strong>
                             </>
@@ -1303,7 +1321,7 @@ export default function App() {
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="text-[15px] font-bold text-white tabular-nums">
-                        {summary ? formatCurrency(summary.cash_balance, currency) : '—'}
+                        {summary ? maskMoney(formatCurrency(summary.cash_balance, currency)) : '—'}
                       </span>
                       {buyingPowerExpanded ? (
                         <ChevronUp className="h-4 w-4 text-[#8c939a]" />
@@ -1318,13 +1336,13 @@ export default function App() {
                       <div>
                         <div className="text-[#8c939a]">Valor en activos</div>
                         <div className="mt-0.5 font-semibold text-white tabular-nums">
-                          {formatCurrency(summary.holdings_value, currency)}
+                          {maskMoney(formatCurrency(summary.holdings_value, currency))}
                         </div>
                       </div>
                       <div>
                         <div className="text-[#8c939a]">Costo invertido</div>
                         <div className="mt-0.5 font-semibold text-white tabular-nums">
-                          {formatCurrency(summary.cost_basis, currency)}
+                          {maskMoney(formatCurrency(summary.cost_basis, currency))}
                         </div>
                       </div>
                       <div>
@@ -1333,7 +1351,7 @@ export default function App() {
                           className="mt-0.5 font-semibold tabular-nums"
                           style={{ color: summary.unrealized_pnl >= 0 ? '#00C805' : '#FF5000' }}
                         >
-                          {formatSignedCurrency(summary.unrealized_pnl, currency)}
+                          {maskMoney(formatSignedCurrency(summary.unrealized_pnl, currency))}
                         </div>
                       </div>
                       <div>
@@ -1342,7 +1360,7 @@ export default function App() {
                           className="mt-0.5 font-semibold tabular-nums"
                           style={{ color: summary.realized_pnl >= 0 ? '#00C805' : '#FF5000' }}
                         >
-                          {formatSignedCurrency(summary.realized_pnl, currency)}
+                          {maskMoney(formatSignedCurrency(summary.realized_pnl, currency))}
                         </div>
                       </div>
                       <div>
@@ -1350,7 +1368,7 @@ export default function App() {
                           Dividendos{summary.auto_dividends_count ? ' (brutos)' : ''}
                         </div>
                         <div className="mt-0.5 font-semibold text-[#00C805] tabular-nums">
-                          {formatCurrency(summary.total_dividends, currency)}
+                          {maskMoney(formatCurrency(summary.total_dividends, currency))}
                         </div>
                       </div>
                       <div>
@@ -1359,7 +1377,7 @@ export default function App() {
                           className="mt-0.5 font-semibold tabular-nums"
                           style={{ color: summary.total_return >= 0 ? '#00C805' : '#FF5000' }}
                         >
-                          {formatSignedCurrency(summary.total_return, currency)}
+                          {maskMoney(formatSignedCurrency(summary.total_return, currency))}
                         </div>
                       </div>
                       {summary.net_deposited_mxn !== undefined && summary.net_deposited_mxn > 0 && (
@@ -1367,13 +1385,13 @@ export default function App() {
                           <div>
                             <div className="text-[#8c939a]">Transferido (MXN)</div>
                             <div className="mt-0.5 font-semibold text-white tabular-nums">
-                              {formatCurrency(summary.net_deposited_mxn, 'MXN')}
+                              {maskMoney(formatCurrency(summary.net_deposited_mxn, 'MXN'))}
                             </div>
                           </div>
                           <div>
                             <div className="text-[#8c939a]">Vale hoy (MXN)</div>
                             <div className="mt-0.5 font-semibold text-white tabular-nums">
-                              {formatCurrency(summary.total_value_mxn ?? 0, 'MXN')}
+                              {maskMoney(formatCurrency(summary.total_value_mxn ?? 0, 'MXN'))}
                             </div>
                           </div>
                           <div>
@@ -1384,7 +1402,7 @@ export default function App() {
                                 color: (summary.mxn_funding_pnl ?? 0) >= 0 ? '#00C805' : '#FF5000',
                               }}
                             >
-                              {formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN')} (
+                              {maskMoney(formatSignedCurrency(summary.mxn_funding_pnl ?? 0, 'MXN'))} (
                               {formatPct(summary.mxn_funding_pnl_pct ?? 0)})
                             </div>
                           </div>

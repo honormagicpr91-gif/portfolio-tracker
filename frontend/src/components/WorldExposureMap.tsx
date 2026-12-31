@@ -5,6 +5,7 @@ import type { Topology, GeometryCollection } from 'topojson-specification'
 import worldAtlas from 'world-atlas/countries-110m.json'
 import type { Position } from '../types'
 import { formatCurrency, formatPct } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 import { CompanyLogo } from './CompanyLogo'
 
 interface CountryMeta {
@@ -87,6 +88,7 @@ export const WorldExposureMap: React.FC<Props> = ({
 }) => {
   const [includeEtfs, setIncludeEtfs] = useState(true)
   const [selectedIso, setSelectedIso] = useState<string | null>(null)
+  const { maskMoney } = usePrivacy()
   const [hoveredIso, setHoveredIso] = useState<string | null>(null)
 
   const { countryFeatures, pathGenerator, projection } = useMemo(() => {
@@ -335,7 +337,7 @@ export const WorldExposureMap: React.FC<Props> = ({
                   <div className="mt-1 text-xs text-[#8c939a] tabular-nums">
                     {activeGroup.positions.length}{' '}
                     {activeGroup.positions.length === 1 ? 'empresa' : 'empresas'} ·{' '}
-                    {formatCurrency(activeGroup.value, currency)}
+                    {maskMoney(formatCurrency(activeGroup.value, currency))}
                   </div>
                 </div>
                 <span className="shrink-0 rounded bg-[#00C805]/15 px-2 py-1 text-xs font-bold text-[#00C805] tabular-nums">
@@ -362,7 +364,7 @@ export const WorldExposureMap: React.FC<Props> = ({
                       </div>
                       <div className="shrink-0 text-right tabular-nums">
                         <div className="text-xs font-semibold text-white">
-                          {formatCurrency(pos.market_value, currency)}
+                          {maskMoney(formatCurrency(pos.market_value, currency))}
                         </div>
                         <div
                           className="text-[11px] font-semibold"

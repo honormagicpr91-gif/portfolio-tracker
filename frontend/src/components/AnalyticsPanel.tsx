@@ -10,6 +10,7 @@ import {
 import { Calendar, Coins } from 'lucide-react'
 import type { AnalyticsResponse, DividendMonthPoint, Position } from '../types'
 import { formatCurrency, formatPct } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 import { CompanyLogo } from './CompanyLogo'
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
@@ -61,6 +62,7 @@ interface DivTooltipProps {
 }
 
 const DividendBarTooltip: React.FC<DivTooltipProps> = ({ active, payload, currency }) => {
+  const { privacyMode, maskMoney } = usePrivacy()
   if (!active || !payload || payload.length === 0) return null
   const pt = payload[0]?.payload
   if (!pt) return null
@@ -68,7 +70,7 @@ const DividendBarTooltip: React.FC<DivTooltipProps> = ({ active, payload, curren
     <div className="rounded-md border border-[#26292e] bg-[#121417]/95 px-3 py-2 text-xs shadow-xl">
       <div className="text-[11px] text-[#8c939a]">{formatYmLabel(pt.ym)}</div>
       <div className="mt-1 font-bold text-[#00C805] tabular-nums">
-        +{formatCurrency(pt.amount, currency)}
+        {privacyMode ? '••••••' : `+${maskMoney(formatCurrency(pt.amount, currency))}`}
       </div>
       <div className="mt-0.5 text-[10px] text-[#8c939a]">
         {pt.count === 1 ? '1 pago' : `${pt.count} pagos`}
@@ -84,6 +86,7 @@ export const AnalyticsPanel: React.FC<Props> = ({
   positions,
   onSelectSymbol,
 }) => {
+  const { privacyMode, maskMoney } = usePrivacy()
   const domainBySym = React.useMemo(() => {
     const map = new Map<string, string>()
     for (const p of positions) {
@@ -248,20 +251,20 @@ export const AnalyticsPanel: React.FC<Props> = ({
           <div className="rounded-lg border border-[#26292e] bg-[#0a0c0e] px-4 py-3.5">
             <div className="text-[11px] font-medium text-[#8c939a]">Cobrado histórico</div>
             <div className="mt-1 text-[20px] font-bold text-[#00C805] tabular-nums">
-              {formatCurrency(div.summary.total_received, currency)}
+              {maskMoney(formatCurrency(div.summary.total_received, currency))}
             </div>
             <div className="mt-0.5 text-[11px] text-[#6c737a] tabular-nums">
-              Últimos 12m: {formatCurrency(div.summary.last_12m_received, currency)}
+              Últimos 12m: {maskMoney(formatCurrency(div.summary.last_12m_received, currency))}
             </div>
           </div>
 
           <div className="rounded-lg border border-[#26292e] bg-[#0a0c0e] px-4 py-3.5">
             <div className="text-[11px] font-medium text-[#8c939a]">Proyección anual</div>
             <div className="mt-1 text-[20px] font-bold text-white tabular-nums">
-              {formatCurrency(div.summary.estimated_annual, currency)}
+              {maskMoney(formatCurrency(div.summary.estimated_annual, currency))}
             </div>
             <div className="mt-0.5 text-[11px] text-[#6c737a] tabular-nums">
-              ~{formatCurrency(div.summary.estimated_monthly_avg, currency)} / mes
+              ~{maskMoney(formatCurrency(div.summary.estimated_monthly_avg, currency))} / mes
             </div>
           </div>
 
@@ -366,11 +369,11 @@ export const AnalyticsPanel: React.FC<Props> = ({
 
                     <div className="shrink-0 text-right tabular-nums">
                       <div className="text-[13px] font-bold text-[#00C805]">
-                        +{formatCurrency(item.total_received, currency)}
+                        {privacyMode ? '••••••' : `+${formatCurrency(item.total_received, currency)}`}
                       </div>
                       <div className="text-[11px] text-[#8c939a]">
                         {item.is_open && item.annual_estimated > 0
-                          ? `~${formatCurrency(item.annual_estimated, currency)}/año · YoC ${item.yield_on_cost_pct.toFixed(2)}%`
+                          ? `~${maskMoney(formatCurrency(item.annual_estimated, currency))}/año · YoC ${item.yield_on_cost_pct.toFixed(2)}%`
                           : `${item.payments_count} ${item.payments_count === 1 ? 'pago' : 'pagos'}`}
                       </div>
                     </div>
@@ -401,7 +404,7 @@ export const AnalyticsPanel: React.FC<Props> = ({
                       </div>
                     </div>
                     <div className="shrink-0 font-semibold text-[#00C805]">
-                      +{formatCurrency(ev.amount, currency)}
+                      {privacyMode ? '••••••' : `+${formatCurrency(ev.amount, currency)}`}
                     </div>
                   </div>
                 ))}

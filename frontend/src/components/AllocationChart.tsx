@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { Position } from '../types'
 import { formatCurrency, formatPct, formatSignedCurrency } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 import { CompanyLogo } from './CompanyLogo'
 
 type HeatMetric = 'day' | 'total'
@@ -200,6 +201,7 @@ export const AllocationChart: React.FC<Props> = ({
   })
   const prevValBySymRef = useRef<Record<string, number>>({})
   const [tileFlashes, setTileFlashes] = useState<Record<string, 'up' | 'down'>>({})
+  const { maskMoney } = usePrivacy()
 
   useEffect(() => {
     const changed: Record<string, 'up' | 'down'> = {}
@@ -557,7 +559,7 @@ export const AllocationChart: React.FC<Props> = ({
                     <div className="flex items-center justify-between">
                       <span className="text-[#8c939a]">Valor</span>
                       <span className="font-semibold text-white">
-                        {formatCurrency(hoveredItem.value, currency)}
+                        {maskMoney(formatCurrency(hoveredItem.value, currency))}
                       </span>
                     </div>
                     {!hoveredItem.isCash && (
@@ -569,7 +571,7 @@ export const AllocationChart: React.FC<Props> = ({
                             style={{ color: hoveredItem.dayPct >= 0 ? '#00C805' : '#FF5000' }}
                           >
                             {formatPct(hoveredItem.dayPct)} (
-                            {formatSignedCurrency(hoveredItem.dayPnl, currency)})
+                            {maskMoney(formatSignedCurrency(hoveredItem.dayPnl, currency))})
                           </span>
                         </div>
                         <div className="flex items-center justify-between">
@@ -579,7 +581,7 @@ export const AllocationChart: React.FC<Props> = ({
                             style={{ color: hoveredItem.totalPct >= 0 ? '#00C805' : '#FF5000' }}
                           >
                             {formatPct(hoveredItem.totalPct)} (
-                            {formatSignedCurrency(hoveredItem.totalPnl, currency)})
+                            {maskMoney(formatSignedCurrency(hoveredItem.totalPnl, currency))})
                           </span>
                         </div>
                       </>

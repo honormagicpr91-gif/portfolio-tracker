@@ -3,6 +3,7 @@ import { Calendar } from 'lucide-react'
 import { api } from '../api'
 import type { EarningsInfo, Position } from '../types'
 import { formatCurrency, formatPct, formatShares, formatSignedCurrency } from '../utils/format'
+import { usePrivacy } from '../context/PrivacyContext'
 import { CompanyLogo } from './CompanyLogo'
 
 interface Props {
@@ -40,6 +41,7 @@ export const PositionsTable: React.FC<Props> = ({
   const [earningsLoading, setEarningsLoading] = useState(false)
   const [earningsError, setEarningsError] = useState<string | null>(null)
   const loadedEarningsKeyRef = useRef<string | null>(null)
+  const { maskMoney, maskShares } = usePrivacy()
 
   const positionBySymbol = useMemo(() => {
     const map = new Map<string, Position>()
@@ -469,7 +471,7 @@ export const PositionsTable: React.FC<Props> = ({
 
                   <div className="shrink-0 text-right tabular-nums">
                     <div className="text-[14px] font-bold text-white">
-                      {formatCurrency(pos.market_value, currency)}
+                      {maskMoney(formatCurrency(pos.market_value, currency))}
                     </div>
                     <div className="text-[11px] text-[#9ba3ab]">
                       {formatCurrency(pos.current_price, currency)}
@@ -478,7 +480,7 @@ export const PositionsTable: React.FC<Props> = ({
                       className="mt-0.5 text-xs font-semibold"
                       style={{ color: isUp ? '#00C805' : '#FF5000' }}
                     >
-                      {formatSignedCurrency(pos.unrealized_pnl, currency)} (
+                      {maskMoney(formatSignedCurrency(pos.unrealized_pnl, currency))} (
                       {formatPct(pos.unrealized_pct)})
                     </div>
                   </div>
@@ -526,7 +528,7 @@ export const PositionsTable: React.FC<Props> = ({
                         </div>
                       </td>
                       <td className="py-4 text-right text-[#d4d8dd] tabular-nums">
-                        {formatShares(pos.shares)}
+                        {maskShares(formatShares(pos.shares))}
                       </td>
                       <td className="py-4 text-right font-medium text-white tabular-nums">
                         <div>{formatCurrency(pos.current_price, currency)}</div>
@@ -535,7 +537,7 @@ export const PositionsTable: React.FC<Props> = ({
                         )}
                       </td>
                       <td className="py-4 text-right text-[#9ba3ab] tabular-nums">
-                        {formatCurrency(pos.avg_cost, currency)}
+                        {maskMoney(formatCurrency(pos.avg_cost, currency))}
                       </td>
                       <td
                         className="py-4 text-right font-semibold tabular-nums"
@@ -544,7 +546,7 @@ export const PositionsTable: React.FC<Props> = ({
                         {formatPct(pos.day_change_pct)}
                       </td>
                       <td className="py-4 text-right font-semibold text-white tabular-nums">
-                        <div>{formatCurrency(pos.market_value, currency)}</div>
+                        <div>{maskMoney(formatCurrency(pos.market_value, currency))}</div>
                         <div className="text-[11px] font-normal text-[#8c939a]">
                           {pos.weight_pct.toFixed(1)}%
                         </div>
@@ -554,7 +556,7 @@ export const PositionsTable: React.FC<Props> = ({
                           className="font-semibold"
                           style={{ color: isUp ? '#00C805' : '#FF5000' }}
                         >
-                          {formatSignedCurrency(pos.unrealized_pnl, currency)}
+                          {maskMoney(formatSignedCurrency(pos.unrealized_pnl, currency))}
                         </div>
                         <div
                           className="text-xs opacity-90"
